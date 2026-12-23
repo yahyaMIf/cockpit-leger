@@ -22,7 +22,7 @@ L'outil Waze officiel, « Maps on cluster », n'est pas modifié. C'est lui qui 
 - La carte passe en grand dès que le téléphone en envoie une et que le moteur tourne. Elle fait 1632 x 540 points et s'efface en fondu avant les graduations.
 - Elle reprend sa taille normale pendant un appel, et revient deux secondes après.
 - La vue d'assistance à la conduite de BMW et ses listes (téléphone, musique) passent devant la carte. Un réglage inverse ce choix.
-- La vitesse est celle du compteur, ou la vitesse exacte, en km/h ou en mph.
+- La vitesse est proche de celle du compteur BMW, qui montre un peu plus que la réalité. C'est une approximation reprise de Cockpit+ : le nombre peut différer un peu de celui de BMW. Un réglage affiche la vitesse exacte. En km/h ou en mph.
 - Réglages : bord des cadrans, bande du virage, carte moteur arrêté, petite carte en mode Sport.
 
 La bande du virage n'apparaît que si l'appli du téléphone envoie le virage à la voiture : Google Maps, Plans et la version bêta de Waze le font, le Waze de l'App Store pas encore.
