@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /**
  * outils.js : une fausse voiture, un faux service d'affichage et une horloge à la main, pour les tests.
- * Les './kit/...' de l'appli sont pris dans le kit fourni avec le dépôt, comme dans le paquet construit.
+ * Les './kit/...' et './polices/...' de l'appli sont pris dans le dépôt, comme dans le paquet construit.
  */
 const fs = require('fs');
 const os = require('os');
@@ -17,14 +17,17 @@ const KIT = path.join(RACINE, 'vendor', 'cauliflowermossgrape-idrive7-apps', 'ki
 const resoudre = Module._resolveFilename;
 Module._resolveFilename = function (demande, parent) {
     const args = Array.prototype.slice.call(arguments);
-    if (demande.indexOf('./kit/') === 0 && parent && parent.filename && path.dirname(parent.filename) === APPLI)
-        args[0] = path.join(KIT, demande.slice('./kit/'.length));
+    if (parent && parent.filename && path.dirname(parent.filename) === APPLI) {
+        if (demande.indexOf('./kit/') === 0) args[0] = path.join(KIT, demande.slice('./kit/'.length));
+        else if (demande.indexOf('./polices/') === 0) args[0] = path.join(RACINE, demande);
+    }
     return resoudre.apply(this, args);
 };
 
 const { ClusterRender } = require(path.join(APPLI, 'cluster_render_client.js'));
 const { Voiture } = require(path.join(APPLI, 'signaux.js'));
 const { Affichage } = require(path.join(APPLI, 'rendu.js'));
+const { ZONE } = require(path.join(APPLI, 'titres.js'));
 
 /** Le vrai client du service, sans prise réseau : ce qu'il enverrait est gardé dans `envois`. */
 class FauxService extends ClusterRender {
@@ -69,6 +72,11 @@ class FauxService extends ClusterRender {
         if (h) e.hote = h.msg;
         return e;
     }
+    /** L'image du titre dans le cadran de droite, null si elle n'est pas montrée. */
+    titre() {
+        const c = this.ecran().couches.filter((x) => x.kind === 'image' && x.x === ZONE.x && x.w === ZONE.w)[0];
+        return c ? this.layers.get(c.ref).image : null;
+    }
     /** Le nombre lu par le conducteur, '' s'il n'est pas montré. */
     nombre() {
         const e = this.ecran(), t = e.couches.filter((c) => c.kind === 'text');
@@ -81,7 +89,7 @@ class FauxBus {
     constructor() { this.suivis = []; this.lectures = {}; this.absents = {}; }
     watch(iface, inst, lecteurs, log, options) {
         if (this.absents[iface]) return Promise.reject(new Error('absent'));
-        const s = { iface, lecteurs, options, available: true, ferme: false,
+        const s = { iface, inst, lecteurs, options, available: true, ferme: false,
             proxy: { getValue: (champ) => (this.lectures[champ] ? this.lectures[champ]() : Promise.reject(new Error('muet'))) },
             shutdown: () => { s.ferme = true; this.suivis = this.suivis.filter((x) => x !== s); return Promise.resolve(); } };
         this.suivis.push(s);
@@ -139,6 +147,11 @@ class Banc {
     etat(n) { this.bus.dire('VehicleCondition', 'VehicleCondition', { statusConditionVehicle: n }); }
     vitesse(kmh) { this.bus.dire('Vehicle2', 'statusCarSpeed2', { speedVehicleCentreOfGravity: Math.round(kmh * 64) }); }
     appel(n) { this.bus.dire('ConnectivityAggregator', 'aggregatedCallState', n); }
+    /** L'autoradio annonce une chanson ; sans titre : plus rien ne joue. */
+    joue(titre, artiste) {
+        this.bus.dire('HmiMediaState', 'playerMetadata', titre ? { sink: 'FRONT', uiType: 'TWO_LINES', firstLineText: titre,
+            firstLineType: 'TITLE', secondLineText: artiste || '', secondLineType: 'ARTIST' } : { sink: 'FRONT', uiType: 'UNDEFINED' });
+    }
 
     /** Le service et l'outil Waze répondent à ce que l'appli a demandé, comme sur la voiture. */
     repondre() {
@@ -150,6 +163,7 @@ class Banc {
             this.panneau = panneau;
             this.cr._event({ ev: 'target', target: 'panel', state: panneau, holder: pris ? 'stock' : '', reason: '' });
         }
+        // comme le vrai service : partie et revenue entre deux regards, il n'annonce rien
         if (this.cr.ready && vive !== this.vive) {
             this.vive = vive;
             if (e.hote || !vive) this.cr._event({ ev: 'hosting', target: 'map', state: vive ? 'live' : 'waiting', reason: '' });
@@ -177,7 +191,7 @@ class Banc {
     /** La carte est-elle en grand, découpée, avec sa vitesse ? */
     enGrand() {
         const h = this.cr.ecran().hote;
-        return Boolean(this.vive && h && h.into === 'panel' && h.mask_mode === 1);
+        return Boolean(this.vive && this.affichage.heberge && h && h.into === 'panel' && h.mask_mode === 1);
     }
     /** Rien de l'appli à l'écran, et plus d'hôte. */
     rien() { const e = this.cr.ecran(); return e.couches.length === 0 && !e.hote; }

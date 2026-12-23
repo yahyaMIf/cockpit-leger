@@ -16,6 +16,16 @@ Le NOTICE d'origine, avec ses conditions supplémentaires (GPL-3.0, section 7), 
 CE QUI VIENT D'OÙ
 ================================================================================
 
+- Le choix du titre et de l'artiste (apps/cockpit_leger/musique.js) est tiré de Meridian (media.js),
+  Copyright (C) 2026 Drake1804, https://github.com/Drake1804/meridian-cluster, GPL version 3 ou ultérieure ;
+  repris ici en GPL-3.0-only et modifié le 2026-12-23 par yahyaMIf.
+- polices/latin : signes d'Ubuntu Sans dessinés à trois tailles (« Ubuntu Sans derivative cockpit-leger »).
+  Copyright 2011, 2022, 2023 Canonical Ltd. Licensed under the Ubuntu Font Licence 1.0
+  (polices/latin/LICENCE.txt). Ils restent sous cette licence, et sous elle seule.
+- polices/arabe : signes de Noto Sans Arabic dessinés à trois tailles.
+  Copyright 2022 The Noto Project Authors (https://github.com/notofonts/arabic), SIL Open Font License 1.1
+  (polices/arabe/LICENCE.txt). Ils restent sous cette licence, et sous elle seule.
+- outils/polices.py, qui dessine ces signes, suit bake_fonts.py du kit de cauliflowermossgrape (MIT).
 - La forme des cadrans et leur bord fondu (src/dial_map.h et src/dial_map.cpp dans affichage/*.patch,
   réglages « bord » de l'appli) et la place de la carte viennent de ID7 Cockpit+ :
   Copyright (C) 2026 Hyperionism (国境线), GPL-3.0-only.
@@ -27,8 +37,8 @@ CE QUI VIENT D'OÙ
 - vendor/.../kit/runtime/fonts : Ubuntu Font Licence 1.0 (LICENSE-UbuntuFont.txt).
 - Le reste (apps/cockpit_leger/*.js, outils/, test/) : Copyright (C) 2026 yahyaMIf, GPL-3.0-only.
 
-Non repris ici, donc absents de cette version : jpeg-js, Noto Sans, Noto Sans CJK et Cockpit Hangul,
-que le NOTICE d'origine cite.
+Non repris ici, donc absents de cette version : jpeg-js, latin_auto.pack (Noto Sans), cjk_gothic.pack
+(Noto Sans CJK) et Cockpit Hangul, que le NOTICE d'origine cite.
 
 ================================================================================
 NOTICE D'ORIGINE DE ID7 COCKPIT+, SANS CHANGEMENT

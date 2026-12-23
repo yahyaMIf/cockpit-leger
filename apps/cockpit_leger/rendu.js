@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Hyperionism (国境线) : ID7 Cockpit+, https://github.com/Hyperionism/idrive7-cockpit-plus
 // Modifié le 2026-12-23 par yahyaMIf pour cockpit-leger : tiré de overlay_renderer.js (v0.10.3). Il ne reste
-// que la carte en grand et la vitesse ; la carte ne va dans les cadrans que découpée à leur forme, et tout
-// est rendu dès qu'elle les quitte.
+// que la carte en grand, la vitesse et le titre de la musique ; la carte ne va dans les cadrans que découpée à
+// leur forme, et tout est rendu dès qu'elle les quitte.
 /**
- * rendu.js : la carte du téléphone en grand dans les cadrans, et la vitesse.
+ * rendu.js : la carte du téléphone en grand dans les cadrans, la vitesse à gauche et la musique à droite.
  *
  * L'image de la carte ne passe jamais par ici : l'outil Waze la donne au service d'affichage, qui la dessine
  * là où cette appli le demande (« host »). L'appli pose un point transparent à cette place (le service veut une
- * couche visible de celui qui demande), un trait, « km/h », et deux textes : le nombre et son ombre.
+ * couche visible de celui qui demande), un trait, « km/h », deux textes (le nombre et son ombre), et une image :
+ * le titre et l'artiste.
  *
  * Règle générale : au moindre doute, rien de l'appli à l'écran, et la carte retourne à sa place normale.
  * Node 8.16 (ES2017).
@@ -18,13 +19,15 @@ const fs = require('fs');
 const path = require('path');
 const { ClusterRender } = require('./cluster_render_client');
 const { planche, imageFixe } = require('./chiffres');
+const titres = require('./titres');
 const { texteVitesse, uniteAffichee, nomUnite } = require('./unites');
 
 const ETAT_WAZE = '/run/waze-on-cluster/status.json';
 const CONF_AFFICHAGE = '/var/opt/cluster-render';
 
-// Tout en points du panneau (1920x720). Rien de l'appli à droite de x 900, sauf la fin de la bande du virage :
-// la voiture y est dessinée par la carte, et BMW y garde sa fenêtre de rapport (x 1380-1460, y 646-720).
+// Tout en points du panneau (1920x720). Entre x 900 et 1395, rien de l'appli sauf la fin de la bande du virage :
+// la carte y dessine la voiture. Le titre de la musique est après (titres.ZONE), au-dessus de la fenêtre où BMW
+// garde le rapport engagé (x 1380-1460, y 646-720).
 const CARTE = { x: 144, y: 76, w: 1632, h: 540 };
 const DISPOSITION = 'cockpit_leger/cadrans';
 // sans la disposition (téléphone branché avant l'appli), le milieu de l'image habituelle, 1088x360 : mêmes proportions
@@ -42,8 +45,11 @@ const RELANCE_MS = 5000;
 const SUIVI_MS = 8000;          // l'outil Waze ne vient pas : on lui rend sa place
 const PLACE_MS = 15000;         // le service ne donne pas la place
 const REPOS_MS = 60000;
+const RETOUR_MS = 500;
 const JETER_MS = 5000;
 const VITESSE_MS = 33;
+const TITRE_MS = 1000;          // une image de titre par seconde au plus, même en passant dix chansons
+const POSE_MS = 200;            // le temps que le service la reçoive, avant de la montrer
 
 /**
  * L'outil Waze a-t-il une image à montrer ? « starting » aussi : il en a une, mais sa petite fenêtre du
@@ -104,6 +110,9 @@ class Affichage {
         this.chiffresRates = false;
         this.nombreVisible = false;
         this.nombreLe = 0;
+        // le titre : sa couche, la chanson dessinée dessus et quand ; vide : elle ne peut pas être écrite
+        this.titre = { ref: 0, cle: '', le: -TITRE_MS, vide: true, visible: false, rate: false };
+        this.carteLa = false;       // la carte est-elle vraiment à l'écran, en grand ?
         this.cleHote = '';
         this.hoteLe = 0;
         this.sansPlaceLe = null;
@@ -181,11 +190,14 @@ class Affichage {
             this.conforme = panneauConforme(this.dossierConf);
         }
         this.voiture.suivreSport(this.reglages.get('sport') === true);
-        const motif = this._motif(ms);
+        let motif = this._motif(ms);
+        // Partie à l'instant : le service doit l'avoir noté avant qu'on la redemande, sinon il n'annonce pas son retour.
+        if (!motif && this.retireLe !== null && ms - this.retireLe < RETOUR_MS) motif = this.motif;
         if (motif !== this.motif) this.log.info('carte en grand : ' + (motif || 'demandée'));
         this.motif = motif;
         if (motif) this._retirer(ms);
         else this._montrer(ms);
+        this._musique(ms);
         this.erreurs = 0;
     }
 
@@ -219,6 +231,7 @@ class Affichage {
     }
 
     _retirer(ms) {
+        this.carteLa = false;
         if (!this.ancre) return;
         if (this.retireLe === null) {
             this.retireLe = ms;
@@ -237,7 +250,8 @@ class Affichage {
         const cr = this.cr, c = this.chiffres;
         cr.unhost('map');
         // les textes avant leurs polices
-        (c ? [c.nets, c.ombre].concat(c.polices, [c.fixe]) : []).concat([this.ancre]).forEach((ref) => { if (ref) cr.drop(ref); });
+        (c ? [c.nets, c.ombre].concat(c.polices, [c.fixe]) : []).concat([this.titre.ref, this.ancre])
+            .forEach((ref) => { if (ref) cr.drop(ref); });
         this._oublier();
         // la mémoire tout de suite, là où la plateforme le permet ; ailleurs Node la rend à son heure
         if (typeof global.gc === 'function') global.gc();
@@ -270,9 +284,9 @@ class Affichage {
         else if (this.sansSuiviLe === null) this.sansSuiviLe = ms;
         else if (ms - this.sansSuiviLe >= SUIVI_MS) return this._renoncer(ms, "l'outil Waze garde sa petite fenêtre");
 
-        // le nombre seulement avec la carte : jamais seul au milieu du cadran BMW
-        const carte = this.heberge && this.waze && this.waze.target === 'panel' && ms - this.viveLe < NOMBRE_SEUL_MS;
-        this._nombre(Boolean(carte) && R.get('vitesse') !== false && Boolean(cr.texts));
+        // le nombre et le titre seulement avec la carte : jamais seuls au milieu des cadrans BMW
+        this.carteLa = Boolean(this.heberge && this.waze && this.waze.target === 'panel' && ms - this.viveLe < NOMBRE_SEUL_MS);
+        this._nombre(this.carteLa && R.get('vitesse') !== false && Boolean(cr.texts));
         if (this.nombreVisible) this._ecrire(ms);
     }
 
@@ -344,6 +358,39 @@ class Affichage {
         this.cr.setText(c.nets, texte);
     }
 
+    _musiqueVoulue() { return this.reglages.get('actif') !== false && this.reglages.get('musique') !== false; }
+
+    /**
+     * Le titre et l'artiste à droite, seulement avec la carte. Une seule couche : son image est réécrite, cachée, quand
+     * la chanson change. Une erreur n'enlève que le titre : la carte et la vitesse restent.
+     */
+    _musique(ms) {
+        const T = this.titre, cr = this.cr;
+        try {
+            this.voiture.suivreMusique(this._musiqueVoulue() && !T.rate, ms);
+            const s = this.carteLa && !T.rate ? this.voiture.chanson(ms) : null, cle = s ? s.titre + '\n' + s.artiste : '';
+            const nouvelle = Boolean(s) && cle !== T.cle;
+            const visible = Boolean(s) && !nouvelle && !T.vide && ms - T.le >= POSE_MS;
+            if (visible !== T.visible) {
+                T.visible = visible;
+                cr.set(T.ref, { visible });
+            }
+            if (!nouvelle || ms - T.le < TITRE_MS) return;
+            const px = titres.image(s), Z = titres.ZONE;
+            T.cle = cle;
+            T.le = ms;
+            T.vide = !px;
+            if (!px) return;
+            if (!T.ref) T.ref = cr.image({ target: 'panel', klass: 'overlay', z: 11, contend: false, visible: false,
+                x: Z.x, y: Z.y, w: Z.w, h: Z.h, iw: Z.w, ih: Z.h });
+            if (!T.ref || !cr.pixels(T.ref, null, px)) throw new Error('image du titre refusée');
+        } catch (e) {
+            if (!T.rate) this.log.error('musique : ' + (e && e.stack || e));
+            if (T.ref) cr.drop(T.ref);
+            this.titre = { ref: 0, cle: '', le: ms, vide: true, visible: false, rate: true };
+        }
+    }
+
     /** Ce qui se passe, en clair : { titre, detail }. */
     etat() {
         const M = {
@@ -379,6 +426,15 @@ class Affichage {
         if (st.carplay_card === 1) return 'Dans Maps on cluster, « Turn card » est sur « From map app »';
         if (st.turn_card === 'off') return 'Coupée dans Maps on cluster (« Turn card »)';
         return 'Affichée quand le téléphone envoie le virage';
+    }
+
+    /** Le titre à droite : d'où viendrait un manque. La chanson elle-même n'est pas répétée. */
+    etatMusique() {
+        if (!this._musiqueVoulue()) return 'Coupée ici';
+        if (this.titre.rate) return 'Indisponible sur cet affichage';
+        if (!this.voiture.chanson(this.horloge()))
+            return this.voiture.musiqueRepond() ? 'Aucun titre en ce moment' : 'La voiture ne donne pas le titre';
+        return this.titre.cle && this.titre.vide ? 'Écriture non prise en charge' : 'Titre reçu de la voiture';
     }
 }
 

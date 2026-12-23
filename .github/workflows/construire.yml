@@ -33,6 +33,8 @@ jobs:
           node-version: 8.16.2
       - name: Comportement
         run: node test/appli_test.js
+      - name: Musique (choix du titre, ordre des lettres, dessin)
+        run: node test/musique_test.js && node test/ecriture_test.js && node test/titres_test.js
       - name: Mémoire, douze heures de route simulées
         run: node --expose-gc test/memoire_test.js 12
       - name: Paquet

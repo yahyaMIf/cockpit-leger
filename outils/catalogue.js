@@ -49,8 +49,8 @@ const icone = path.join(RACINE, 'apps', 'cockpit_leger', 'icon.png'), nomIcone =
 fs.copyFileSync(icone, path.join(dossier, nomIcone));
 const appli = {
     id: app.id, kind: 'app', title: app.title,
-    description: 'Shows the phone\'s map (Waze, Google Maps, Apple Maps) large inside the dials, with the speed. Modified and ' +
-        'lightened version (2026-12-23, by yahyaMIf) of ID7 Cockpit+ by Hyperionism (国境线), ' + app.originalRepository,
+    description: 'Shows the phone\'s map (Waze, Google Maps, Apple Maps) large inside the dials, with the speed and the song title. ' +
+        'Modified and lightened version (2026-12-23, by yahyaMIf) of ID7 Cockpit+ by Hyperionism (国境线), ' + app.originalRepository,
     version: app.version, author: 'yahyaMIf (d\'après Hyperionism)', artifact: paquet(app.id, app.version),
     requires: app.requires, mguHmi: app.mguHmi, uninstallable: true, highest: app.version,
     icon: nomIcone, iconSha256: sha256(icone),

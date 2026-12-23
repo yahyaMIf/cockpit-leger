@@ -167,4 +167,4 @@ function imageFixe(unite, o) {
     return px;
 }
 
-module.exports = { planche, imageFixe, CHIFFRES };
+module.exports = { planche, imageFixe, epaissir, CHIFFRES };

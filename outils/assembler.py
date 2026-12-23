@@ -5,8 +5,8 @@
     python3 outils/assembler.py
 
 Le kit (vendor/.../kit/tools/build.py) fait l'appli ; ce script y ajoute ce qu'il ne connaît pas :
-la disposition de carte (cluster-map-layouts.json, lue par l'outil Waze à côté de package.json) et
-les licences du kit. Le paquet ne contient pas l'oap-sdk de BMW : la voiture le fournit.
+la disposition de carte (cluster-map-layouts.json, lue par l'outil Waze à côté de package.json), les
+lettres des titres (polices/) et les licences. Le paquet ne contient pas l'oap-sdk de BMW : la voiture le fournit.
 """
 import gzip, json, os, shutil, subprocess, sys, tarfile
 
@@ -40,6 +40,7 @@ def main():
     shutil.copy(os.path.join(RACINE, 'apps', APPLI, DISPOSITION), os.path.join(source, DISPOSITION))
     shutil.copy(os.path.join(KIT, 'LICENSE'), os.path.join(source, 'javascript', 'kit', 'LICENSE'))
     shutil.copy(os.path.join(RACINE, 'NOTICE'), os.path.join(source, 'javascript', 'NOTICE'))
+    shutil.copytree(os.path.join(RACINE, 'polices'), os.path.join(source, 'javascript', 'polices'))
     fiche = os.path.join(source, 'package.json')
     p = json.load(open(fiche, encoding='utf-8'))
     p['files'] = sorted(os.listdir(source))

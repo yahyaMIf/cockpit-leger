@@ -3,10 +3,12 @@
 // Copyright (C) 2026 Hyperionism (国境线) : ID7 Cockpit+, https://github.com/Hyperionism/idrive7-cockpit-plus
 // Modifié le 2026-12-23 par yahyaMIf pour cockpit-leger : tiré de main.js (v0.10.3), réduit à deux écrans.
 /**
- * Cockpit léger : la carte du téléphone en grand dans les cadrans d'un compteur iDrive 7, et la vitesse.
+ * Cockpit léger : la carte du téléphone en grand dans les cadrans d'un compteur iDrive 7, la vitesse et la musique.
  *
  *   signaux.js   ce que l'appli lit de la voiture
+ *   musique.js   quel texte est le titre, lequel est l'artiste
  *   rendu.js     quand la carte va dans les cadrans, et ce que l'appli dessine
+ *   chiffres.js  le dessin de la vitesse ; titres.js et ecriture.js, celui du titre (accents, arabe)
  *   main.js      le minuteur, les réglages et l'écran « À propos »
  *
  * Node 8.16 (ES2017).
@@ -42,8 +44,9 @@ function mentions(version) {
     return [
         ['MENTION_1', 'Cockpit léger ' + version, 'Version modifiée de ID7 Cockpit+, le 2026-12-23, par yahyaMIf'],
         ['MENTION_2', 'ID7 Cockpit+ : Copyright (C) 2026 Hyperionism (国境线)', 'https://github.com/Hyperionism/idrive7-cockpit-plus'],
-        ['MENTION_3', 'Licence GPL-3.0, sans aucune garantie', 'Code source : https://github.com/yahyaMIf/cockpit-leger'],
-        ['MENTION_4', 'Textes complets : LICENSE et NOTICE', 'Dans le paquet et dans le dépôt ci-dessus'],
+        ['MENTION_3', 'Choix du titre, Meridian : Copyright (C) 2026 Drake1804', 'https://github.com/Drake1804/meridian-cluster'],
+        ['MENTION_4', 'Licence GPL-3.0, sans aucune garantie', 'Code source : https://github.com/yahyaMIf/cockpit-leger'],
+        ['MENTION_5', 'Textes complets : LICENSE et NOTICE', 'Dans le paquet et dans le dépôt ci-dessus'],
     ];
 }
 
@@ -57,11 +60,12 @@ mgu.run({
         let montre = ui.isVisible('ACCUEIL'), dernier = '';
         const ecrire = () => {
             if (!montre) return;
-            const e = affichage.etat(), v = affichage.etatVirage(), cle = [e.titre, e.detail, v].join('|');
+            const e = affichage.etat(), v = affichage.etatVirage(), m = affichage.etatMusique(), cle = [e.titre, e.detail, v, m].join('|');
             if (cle === dernier) return;
             dernier = cle;
             ui.cells('ETAT', 0, { Text1stRow: e.titre, Text2ndRow: e.detail });
             ui.cells('ETAT_VIRAGE', 0, { Text1stRow: 'Bande du virage', Text2ndRow: v });
+            ui.cells('ETAT_MUSIQUE', 0, { Text1stRow: 'Musique', Text2ndRow: m });
         };
         const sur = (fn) => { try { fn(); } catch (e) { log.warn('écran : ' + (e && e.message || e)); } };
         mentions(spec.version).forEach((m) => ui.cells(m[0], 0, { Text1stRow: m[1], Text2ndRow: m[2] }));

@@ -1,8 +1,8 @@
 {
   "id": "cockpit_leger",
   "title": "Cockpit léger",
-  "description": "La carte du téléphone (Waze, Google Maps, Plans) en grand dans les cadrans du compteur, avec la vitesse. Version modifiée et allégée de ID7 Cockpit+ de Hyperionism (国境线).",
-  "version": "1.0.0",
+  "description": "La carte du téléphone (Waze, Google Maps, Plans) en grand dans les cadrans du compteur, avec la vitesse et le titre de la musique. Version modifiée et allégée de ID7 Cockpit+ de Hyperionism (国境线).",
+  "version": "1.1.0",
   "autostart": true,
   "license": "GPL-3.0-only",
   "vendor": "yahyaMIf",
@@ -44,6 +44,18 @@
     "de.bmw.infotainment.drivingexcitement.FES": {
       "_optional": "le réglage « petite carte en mode Sport » n'a pas d'effet",
       "statusFESVehicleDynamicSwitchHMI": "rs"
+    },
+    "de.bmw.infotainment.hmi.hmimediastate.HmiMediaState": {
+      "_instances": "*",
+      "_optional": "le titre de la musique ne vient que du téléphone",
+      "playerMetadata": "rs",
+      "mainMenuMetadata": "rs"
+    },
+    "de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer": {
+      "_instances": "*",
+      "_optional": "le titre de la musique ne vient que de l'autoradio",
+      "currentItemMetadata": "rs",
+      "playerState": "rs"
     }
   },
   "screens": [
@@ -67,6 +79,12 @@
           "tworow",
           "ETAT_VIRAGE",
           "Bande du virage"
+        ],
+        "musique",
+        [
+          "tworow",
+          "ETAT_MUSIQUE",
+          "Musique"
         ],
         "bord",
         "moteur",
@@ -98,11 +116,16 @@
         [
           "tworow",
           "MENTION_3",
-          "Licence"
+          "Meridian"
         ],
         [
           "tworow",
           "MENTION_4",
+          "Licence"
+        ],
+        [
+          "tworow",
+          "MENTION_5",
           "Textes complets"
         ]
       ]
@@ -160,6 +183,12 @@
     {
       "key": "bande",
       "label": "Virage et heure d'arrivée",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "musique",
+      "label": "Musique à droite",
       "type": "bool",
       "default": true
     },

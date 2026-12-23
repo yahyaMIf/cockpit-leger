@@ -13,7 +13,9 @@
  */
 const v8 = require('v8');
 const inspector = require('inspector');
-const { Banc, ok, bilan } = require('./outils');
+const path = require('path');
+const { Banc, APPLI, ok, bilan } = require('./outils');
+const { ZONE } = require(path.join(APPLI, 'titres.js'));
 
 const HEURES = Math.max(4, Number(process.argv[2]) || 6);
 const TOURS = 600;
@@ -23,6 +25,7 @@ const ENCORE = 12 * 1024;          // ce qui peut encore bouger sur la dernière
 // ce que l'appli peut créer : ses objets, ses textes, et la place de ses listes
 const SORTES = new Set(['object', 'closure', 'string', 'concatenated string', 'sliced string', 'regexp', 'native', 'symbol']);
 const PLACES = new Set(['(object elements)', '(object properties)']);
+const TITRE = ZONE.w * ZONE.h * 4;  // l'image d'une chanson
 const ecart = (n) => (n >= 0 ? '+' : '') + Math.round(n / 1024) + ' Ko';
 
 function memoire() {
@@ -61,8 +64,15 @@ function deplus(avant, apres) {
     return r;
 }
 
-/** Une minute de route : la vitesse change dix fois par seconde. */
+/** Une autre chanson, courte, longue ou en arabe. */
+function chanson(b, n) {
+    const titre = ['Titre ' + n, 'Un titre bien plus long que les autres, le numéro ' + n, 'لمعلم ' + n][n % 3];
+    b.joue(titre, ['The Weeknd', 'سعد لمجرد', ''][n % 5 % 3]);
+}
+
+/** Une minute de route : la vitesse change dix fois par seconde, la chanson toutes les trois minutes. */
 function minute(b, n) {
+    if (n % 3 === 0) chanson(b, n / 3);
     for (let i = 0; i < 600; i++) {
         b.ms += 100;
         b.vitesse(60 + 55 * Math.sin((n * 600 + i) / 90));
@@ -75,16 +85,17 @@ function allerRetour(b, n) {
     b.carte = 'showing';
     b.etat(10);
     b.appel(0);
+    chanson(b, n);
     b.passer(4000);
     b.vitesse(n % 200);
     b.passer(1000);
-    const venue = b.enGrand();
+    const venue = b.enGrand() && b.cr.titre() !== null;
     if (n % 3 === 0) b.appel(2);
     else if (n % 3 === 1) b.etat(5);
     else b.carte = { state: 'idle', target: 'map', reason: '' };
     b.passer(12000);
     b.journal.length = 0;
-    return venue && b.cr.layers.size === 0 && b.cr.layerHosts.size === 0 && b.affichage.chiffres === null;
+    return venue && b.cr.layers.size === 0 && b.cr.layerHosts.size === 0 && b.affichage.chiffres === null && !b.affichage.titre.ref;
 }
 
 async function tests() {
@@ -116,8 +127,9 @@ async function tests() {
     const route = heures[HEURES] - affichee, finRoute = heures[HEURES] - heures[HEURES >> 1];
     ok(HEURES + ' h de route : la mémoire ne monte plus (' + ecart(finRoute) + ' sur la dernière moitié, ' + ecart(route) + ' en tout)',
         finRoute < ENCORE && route < MARGE);
-    ok('... toujours les mêmes éléments, aucune image renvoyée',
-        b.enGrand() && b.cr.layers.size === couches && b.cr.octets === octets);
+    const envoye = b.cr.octets - octets, chansons = HEURES * 20;
+    ok('... toujours les mêmes éléments ; ' + chansons + ' chansons, une image de ' + Math.round(TITRE / 1024) + ' Ko chacune, et rien d\'autre',
+        b.enGrand() && b.cr.titre() !== null && b.cr.layers.size === couches && envoye === chansons * TITRE);
 
     b.carte = { state: 'idle', target: 'map', reason: '' };
     b.passer(5500);

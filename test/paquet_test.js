@@ -13,7 +13,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 const EventEmitter = require('events');
-const { ok, bilan, RACINE, APPLI } = require('./outils');
+const { Banc, ok, bilan, RACINE, APPLI } = require('./outils');
 
 const app = JSON.parse(fs.readFileSync(path.join(APPLI, 'app.json'), 'utf8'));
 const TGZ = path.join(RACINE, 'dist', app.id + '@' + app.version + '.tgz');
@@ -41,14 +41,35 @@ async function tests() {
     ok('tout ce que le paquet contient est annoncé', noms.every((n) => n === 'package/package.json' ||
         fiche.files.indexOf(n.split('/')[1]) >= 0));
     ok('rien de BMW dans le paquet', !noms.some((n) => /oap-sdk|node_modules/.test(n)));
-    ok('licences : GPL, NOTICE, kit, police', ['LICENSE', 'NOTICE', 'kit/LICENSE', 'kit/fonts/LICENSE-UbuntuFont.txt']
-        .every((n) => f['package/javascript/' + n] !== undefined));
+    ok('licences : GPL, NOTICE, kit, polices', ['LICENSE', 'NOTICE', 'kit/LICENSE', 'kit/fonts/LICENSE-UbuntuFont.txt',
+        'polices/latin/LICENCE.txt', 'polices/arabe/LICENCE.txt'].every((n) => f['package/javascript/' + n] !== undefined));
+    ok('le NOTICE nomme chaque auteur repris', ['Hyperionism', 'Robert Nisipeanu', 'cauliflowermossgrape', 'Drake1804', 'Canonical Ltd',
+        'Noto Project Authors'].every((n) => f['package/javascript/NOTICE'].toString('utf8').replace(/\s+/g, ' ').indexOf(n) >= 0));
     ok('l\'auteur d\'origine et la modification sont dans la fiche', /Hyperionism \(国境线\)/.test(fiche.description) && /[Mm]odifi/.test(fiche.description));
 
     const d = JSON.parse(f['package/cluster-map-layouts.json']).layouts;
     ok('la disposition respecte les règles de l\'outil Waze', d.length === 1 && d.every((l) => /^[a-z0-9][a-z0-9_-]{0,31}$/.test(l.name) &&
         l.w % 4 === 0 && l.w >= 64 && l.w <= 1920 && l.h % 2 === 0 && l.h >= 32 && l.h <= 720 &&
         l.safe.x + l.safe.w <= l.w && l.safe.y + l.safe.h <= l.h && l.safe.w >= 8 && l.safe.h >= 16));
+
+    // --- tout ce que l'appli lit est dans la fiche qui l'autorise : sinon la voiture ne donne rien, sans le dire ---
+    const proxies = JSON.parse(f['package/manifest.json']).proxies, banc = await new Banc({ sport: true }).demarrer();
+    banc.passer(5000);
+    await banc.souffler();
+    const annonce = (s) => {
+        const p = proxies[s.iface];
+        return p === '*' || Boolean(p && [].concat(p.instances).some((i) => i === '*' || i === s.inst) &&
+            Object.keys(s.lecteurs).every((c) => p.attributes && /s/.test(p.attributes[c])));
+    };
+    banc.bus.suivis.filter((s) => !annonce(s)).forEach((s) => console.log('      pas dans la fiche : ' + s.iface + ' ' + s.inst));
+    ok('chaque information lue (' + banc.bus.suivis.length + ') est annoncée, avec son instance', banc.bus.suivis.length >= 9 && banc.bus.suivis.every(annonce));
+    const musique = ['hmi.hmimediastate.HmiMediaState', 'entertainment.mediaplayer.MediaPlayer'].map((i) => proxies['de.bmw.infotainment.' + i]);
+    ok('la musique : des textes seulement, ceux de l\'autoradio et du lecteur du téléphone',
+        Object.keys(musique[0].attributes).join() === 'playerMetadata,mainMenuMetadata' && Object.keys(musique[1].attributes).join() === 'currentItemMetadata,playerState' &&
+        musique.every((m) => !m.methods && !m.broadcasts));
+    // un nom d'écran ou de lecteur que la voiture n'a pas ferait refuser toute l'installation, carte et vitesse comprises
+    ok('... sans nommer d\'écran ni de lecteur : une voiture sans musique installe quand même l\'appli', musique.every((m) => m.instances === '*'));
+    banc.finir();
 
     // --- comme sur la voiture : oap_<n>/source, oap_<n>/data ---
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cockpit-leger-paquet-'));
@@ -115,19 +136,26 @@ async function tests() {
     composants.ACCUEIL.emit('visible', { visible: true });
     await attendre(100);
     ok('l\'accueil dit ce qui se passe, accents compris', ecritures.ETAT && ecritures.ETAT.Text1stRow === 'En attente de l\'outil d\'affichage' &&
-        ecritures.ETAT_VIRAGE && ecritures.ETAT_VIRAGE.Text2ndRow === 'Outil Waze absent');
+        ecritures.ETAT_VIRAGE && ecritures.ETAT_VIRAGE.Text2ndRow === 'Outil Waze absent' &&
+        ecritures.ETAT_MUSIQUE && ecritures.ETAT_MUSIQUE.Text2ndRow === 'La voiture ne donne pas le titre');
+    const ici = require('../apps/cockpit_leger/titres.js'), dedans = require(path.join(base, 'source', 'javascript', 'titres.js'));
+    const chanson = { titre: 'لمعلم', artiste: 'Stromaë' };
+    ok('le paquet dessine un titre avec ses propres lettres', dedans.image(chanson) !== null && dedans.image(chanson).equals(ici.image(chanson)));
     ok('l\'écran « À propos » nomme l\'auteur d\'origine, son dépôt, la modification et la licence',
         /Hyperionism \(国境线\)/.test(ecritures.MENTION_2.Text1stRow) && ecritures.MENTION_2.Text2ndRow === 'https://github.com/Hyperionism/idrive7-cockpit-plus' &&
-        /2026-12-23, par yahyaMIf/.test(ecritures.MENTION_1.Text2ndRow) && /GPL-3\.0/.test(ecritures.MENTION_3.Text1stRow));
+        /2026-12-23, par yahyaMIf/.test(ecritures.MENTION_1.Text2ndRow) && /Drake1804/.test(ecritures.MENTION_3.Text1stRow) &&
+        /GPL-3\.0/.test(ecritures.MENTION_4.Text1stRow));
     composants.BTN_APROPOS.emit('action', {});
     await attendre(50);
     ok('le bouton l\'ouvre', ouverts.join() === 'APROPOS');
 
     composants.SET_ACTIF.emit('action', {});
     composants.SET_BORD.emit('action', { row: 3 });
+    composants.SET_MUSIQUE.emit('action', {});
     await attendre(1200);
     const reglages = JSON.parse(fs.readFileSync(path.join(base, 'data', 'settings.json'), 'utf8'));
-    ok('les réglages sont pris et gardés', reglages.actif === false && reglages.bord === 'm' && ecritures.ETAT.Text1stRow === 'Arrêtée');
+    ok('les réglages sont pris et gardés', reglages.actif === false && reglages.bord === 'm' && reglages.musique === false &&
+        ecritures.ETAT.Text1stRow === 'Arrêtée' && ecritures.ETAT_MUSIQUE.Text2ndRow === 'Coupée ici');
 
     sdkApp.emit('shutdown');
     await attendre(400);
