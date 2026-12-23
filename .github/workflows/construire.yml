@@ -33,8 +33,8 @@ jobs:
           node-version: 8.16.2
       - name: Comportement
         run: node test/appli_test.js
-      - name: Mémoire, trois heures de route simulées
-        run: node --expose-gc test/memoire_test.js 3
+      - name: Mémoire, douze heures de route simulées
+        run: node --expose-gc test/memoire_test.js 12
       - name: Paquet
         run: python3 outils/assembler.py
       - name: Démarrage du paquet
@@ -60,10 +60,13 @@ jobs:
       # Mesa dessine vraiment la carte dans les cadrans (dial_gl_check), au lieu de passer le test
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
       - name: Tests
-        run: make -C officiel/native/cluster-render test DIAL_PICTURE="$PWD/apercu.ppm"
+        # tous les tests, même après un échec, et chaque ligne écrite tout de suite
+        run: stdbuf -oL make -k -C officiel/native/cluster-render test DIAL_PICTURE="$PWD/apercu.ppm"
         env:
           CR_REQUIRE_GL: 1
+      # construit aussi quand un test échoue, pour voir les deux ; rien n'est publié sans tous les tests
       - name: Construction pour la voiture
+        if: ${{ !cancelled() }}
         run: |
           for essai in 1 2 3; do make -s -C officiel/native/cluster-render image && break; sleep 10; done
           (cd officiel && node release/release.js build cluster-render)
@@ -99,7 +102,8 @@ jobs:
           persist-credentials: false
       - run: outils/affichage.sh officiel
       - run: make -j4 -C officiel/native/cluster-render build/host/idle_memory_test
-      - run: time officiel/native/cluster-render/build/host/idle_memory_test stream 2
+      - name: Deux heures d'images, puis la carte qui part et revient 1500 fois
+        run: time officiel/native/cluster-render/build/host/idle_memory_test stream 2 1500
 
   publier:
     name: Publication pour le Store

@@ -5,15 +5,18 @@
  *
  *   node --expose-gc test/memoire_test.js [heures]
  *
- * Mesuré après ramassage : les données de l'appli et ses images, depuis une appli qui a déjà montré la carte
- * neuf fois. Le code que le moteur JavaScript compile au fil du temps n'est pas compté : il se stabilise seul.
+ * Mesuré après ramassage : les données de l'appli et ses images. Le moteur JavaScript garde aussi, dans la même
+ * mémoire (surtout celui de la voiture, Node 8), le code qu'il compile et ce qu'il apprend des fonctions : cela
+ * monte au début puis s'arrête. Le test donne donc la mémoire à chaque étape, et juge si elle monte encore à la fin.
  * Le faux service jette ce qu'il reçoit, comme le vrai quand il l'a dessiné.
  */
 const v8 = require('v8');
 const { Banc, ok, bilan } = require('./outils');
 
-const HEURES = Number(process.argv[2]) || 3;
-const MARGE = 100 * 1024;
+const HEURES = Math.max(4, Number(process.argv[2]) || 6);
+const TOURS = 600;
+const MARGE = 200 * 1024;          // en tout, moteur compris
+const ENCORE = 12 * 1024;          // ce qui peut encore bouger sur la dernière moitié
 const ecart = (n) => (n >= 0 ? '+' : '') + Math.round(n / 1024) + ' Ko';
 
 function memoire() {
@@ -67,9 +70,15 @@ async function tests() {
     ok('carte en grand : ' + couches + ' éléments, ' + Math.round(octets / 1024) + ' Ko d\'images envoyés une seule fois ('
         + ecart(affichee - vide) + ' de mémoire)', b.enGrand() && affichee - vide < 1024 * 1024);
 
-    for (let n = 0; n < HEURES * 60; n++) minute(b, n);
-    const apres = memoire();
-    ok(HEURES + ' h de route : la mémoire ne monte pas (' + ecart(apres - affichee) + ')', apres - affichee < MARGE);
+    const heures = [affichee];
+    for (let h = 0; h < HEURES; h++) {
+        for (let n = 0; n < 60; n++) minute(b, h * 60 + n);
+        heures.push(memoire());
+    }
+    console.log('      heure par heure : ' + heures.map((m) => ecart(m - affichee)).join(', '));
+    const route = heures[HEURES] - affichee, finRoute = heures[HEURES] - heures[HEURES >> 1];
+    ok(HEURES + ' h de route : la mémoire ne monte plus (' + ecart(finRoute) + ' sur la dernière moitié, ' + ecart(route) + ' en tout)',
+        finRoute < ENCORE && route < MARGE);
     ok('... toujours les mêmes éléments, aucune image renvoyée',
         b.enGrand() && b.cr.layers.size === couches && b.cr.octets === octets);
 
@@ -83,9 +92,15 @@ async function tests() {
         b.cr.layers.size === 0 && b.affichage.chiffres === null && rendue - vide < MARGE);
 
     rendus = 0;
-    for (let n = 0; n < 200; n++) if (allerRetour(b, n)) rendus++;
-    const cycles = memoire();
-    ok('deux cents allers et retours de la carte : rien ne reste (' + ecart(cycles - vide) + ')', rendus === 200 && cycles - vide < MARGE);
+    const tours = [rendue];
+    for (let n = 0; n < TOURS; n++) {
+        if (allerRetour(b, n)) rendus++;
+        if ((n + 1) % 100 === 0) tours.push(memoire());
+    }
+    console.log('      tous les cent allers et retours : ' + tours.map((m) => ecart(m - vide)).join(', '));
+    const total = tours[tours.length - 1] - vide, finTours = tours[tours.length - 1] - tours[tours.length >> 1];
+    ok(TOURS + ' allers et retours de la carte : rien ne reste (' + ecart(finTours) + ' sur la dernière moitié, ' + ecart(total) + ' en tout)',
+        rendus === TOURS && finTours < ENCORE && total < MARGE);
     b.finir();
     bilan('mémoire de l\'appli');
 }

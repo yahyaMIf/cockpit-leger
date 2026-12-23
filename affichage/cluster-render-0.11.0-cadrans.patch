@@ -1310,7 +1310,7 @@ index a3b85bb..ec7d55d 100644
      std::vector<uint8_t> block_mask_, block_scratch_;   /* always_packed's blocks to write, packed */
      std::vector<crk::PixelRect> packed_out_;
 diff --git a/native/cluster-render/test/compositor_test.cpp b/native/cluster-render/test/compositor_test.cpp
-index 01ca16e..93a624a 100644
+index 01ca16e..b8bf959 100644
 --- a/native/cluster-render/test/compositor_test.cpp
 +++ b/native/cluster-render/test/compositor_test.cpp
 @@ -1,5 +1,7 @@
@@ -1356,7 +1356,7 @@ index 01ca16e..93a624a 100644
              v.block_quad = kv.first;
          }
      }
-@@ -526,6 +530,395 @@ static void map_stream()
+@@ -526,6 +530,406 @@ static void map_stream()
      }
  }
  
@@ -1382,6 +1382,8 @@ index 01ca16e..93a624a 100644
 +/* The bank a packed quad shows, its indices followed: the picture's blocks. */
 +static std::vector<uint8_t> bank_blocks(FakeGraph *g, int quad)
 +{
++    if (!g->shown.quads.count(quad))
++        return {};
 +    const FakeQuad &q = g->shown.quads.at(quad);
 +    const std::vector<uint8_t> &px = g->shown.buffers.at(q.textures.at("u_image")).px;
 +    auto on = q.uniforms.find("u_indexed");
@@ -1582,10 +1584,13 @@ index 01ca16e..93a624a 100644
 +    }
 +}
 +
-+/* A map hosted on the panel inside the dials, by a client's layers. */
++/* A map hosted on the panel inside the dials, by a client's layers. The
++ * budget is one no whole picture fits in, however long it was quiet (at
++ * BMW's 5500 KB/s the first one after a rest goes exact): every picture in
++ * motion goes packed. */
 +static void dials_drawn()
 +{
-+    Rig r(5500 * 1024, large_limits());
++    Rig r(2000 * 1024, large_limits());
 +    std::string err;
 +    const uint32_t app = r.comp->add_effect(1, r.panel, params(Klass::Content, R(334, 318, 296, 108)), "", kDialSpeed, 0,
 +                                            r.now, &err);
@@ -1616,8 +1621,14 @@ index 01ca16e..93a624a 100644
 +    r.run(600);
 +    FakeGraph *g = r.g("panel");
 +    VideoView view = video_view(g, DW, DH);
-+    auto quad = [&](int q) { return g->shown.quads.at(q); };
-+    auto text = [&](int q) { return r.gpu.effects[g->shown.quads.at(q).effect]; };
++    auto quad = [&](int q) {
++        auto it = g->shown.quads.find(q);
++        return it == g->shown.quads.end() ? FakeQuad() : it->second;
++    };
++    auto text = [&](int q) {
++        auto it = r.gpu.effects.find(quad(q).effect);
++        return it == r.gpu.effects.end() ? std::string() : it->second;
++    };
 +    /* video_view() may have found the small one's atlas: the large one's */
 +    auto large = [&] {
 +        view = video_view(g, DW, DH);
@@ -1752,7 +1763,7 @@ index 01ca16e..93a624a 100644
  static void packed_motion()
  {
      Rig r(1000 * 1024);   /* 1000 KB/s: a whole atlas (783,360 B) is 0.77 s of budget */
-@@ -4143,6 +4536,10 @@ int main()
+@@ -4143,6 +4547,10 @@ int main()
      packed_motion();
      map_uploads();
      map_stream();
@@ -2158,7 +2169,7 @@ index 0000000..6df72e2
 +    return failures ? 1 : 0;
 +}
 diff --git a/native/cluster-render/test/idle_memory_test.cpp b/native/cluster-render/test/idle_memory_test.cpp
-index 77ce74d..c4f6023 100644
+index 77ce74d..2eb33ad 100644
 --- a/native/cluster-render/test/idle_memory_test.cpp
 +++ b/native/cluster-render/test/idle_memory_test.cpp
 @@ -1,5 +1,6 @@
@@ -2169,15 +2180,19 @@ index 77ce74d..c4f6023 100644
  /* The service's memory stays bounded while idle: a day of the idle loop on
   * a simulated clock, at the cadence the service asks for (Service::timeout_ms),
   * with the periodic work of a day (the status file every second, the upload
-@@ -11,21 +12,28 @@
-  * [HOURS]`: alone, no client; clients, three connected over the socket (a
+@@ -8,27 +9,35 @@
+  * 2 s and the DLT daemon setting its level now and then. Every live byte
+  * allocated with new is counted; after a warm-up hour, the rest of the day
+  * may add at most kSlack. Parts, run alone with `idle_memory_test PART
+- * [HOURS]`: alone, no client; clients, three connected over the socket (a
++ * [HOURS [VISITS]]`: alone, no client; clients, three connected over the socket (a
   * shown layer on the map, a hidden one on the panel, one asking for the
   * status every 10 s); session, the heap's free memory released once a
 - * session's target is released (Service::release_memory). */
 + * session's target is released (Service::release_memory); stream
 + * (cockpit-leger), a map moving inside the dials: each picture takes the
 + * place of the one before, and what they took is given back once the map
-+ * has left the panel. */
++ * has left the panel, however often it comes back. */
  #include <fcntl.h>
  #include <poll.h>
  #include <signal.h>
@@ -2199,7 +2214,11 @@ index 77ce74d..c4f6023 100644
  #include "../src/log.h"
  #include "../src/ramses_console.h"
  #include "../src/service.h"
-@@ -353,6 +361,135 @@ static void session()
++#include "../src/stage_times.h"
+ #include "cluster_render/client.h"
+ #include "fake_graph.h"
+ #include "fake_port.h"
+@@ -353,6 +362,176 @@ static void session()
         while_shown == 0 && after_end == 1 && releases == 1);
  }
  
@@ -2245,17 +2264,30 @@ index 77ce74d..c4f6023 100644
 +    return pages * (sysconf(_SC_PAGESIZE) / 1024);
 +}
 +
-+/* cockpit-leger: a drive of `pictures` map pictures at 30 a second, 1632x540
-+ * inside the dials with BMW's budget, then the map leaves the panel. A
-+ * single byte kept from each picture would show. */
-+static void stream(int64_t pictures)
++/* cockpit-leger: the map comes, moves inside the dials with BMW's budget and
++ * leaves the panel, the unit still on. A first drive leaves what the service
++ * keeps once and for all: its shaders, and the timings of the last five
++ * minutes (StageTimes). Then a drive of `pictures` pictures at 30 a second
++ * shows that each takes the place of the one before, and `visits` short ones
++ * that a map gone leaves nothing more. */
++static void stream(int64_t pictures, int visits)
 +{
++    /* The timings' lines are longer or shorter by some digits, their strings
++     * by up to twice; one byte kept from each picture of two hours, or one
++     * small object from each of 1500 visits, is more. */
++    const long long kTimings = 64 * 1024;
 +    const uint32_t w = kDialMapW, h = kDialMapH;
-+    long long before = 0, warm = 0, end = 0, after = 0;
-+    long resident_warm = 0, resident_end = 0, resident_after = 0;
-+    int releases = 0, while_shown = -1;
-+    uint64_t flushes = 0;
-+    bool shown = false, masked = false;
++    struct Visit {
++        bool shown = false, masked = false;
++        uint64_t flushes = 0;
++        long long early = 0, late = 0;    /* live bytes after an eighth of it, and at its end */
++        long early_kb = 0, late_kb = 0;   /* the process's memory then */
++    };
++    Visit drive;
++    long long never = 0, once = 0, after = 0, half = 0, last = 0;
++    long after_kb = 0, last_kb = 0;
++    int releases = 0;
++    bool all_shown = true, released = true;
 +    quietly([&] {
 +        std::vector<std::vector<uint8_t>> f(6, std::vector<uint8_t>((size_t)w * h * 3 / 2, 128));
 +        for (size_t k = 0; k < f.size(); k++)
@@ -2263,84 +2295,112 @@ index 77ce74d..c4f6023 100644
 +                for (uint32_t x = 0; x < w; x++)
 +                    f[k][(size_t)y * w + x] = (uint8_t)((((x + 24 * k) / 96 + y / 80) % 3) * 70 + (x + y + 5 * k) % 23);
 +        Rig r;
-+        r.svc->release_memory = [&releases] { releases++; };
++        const std::function<void()> trim = r.svc->release_memory;
++        r.svc->release_memory = [&releases, trim] {
++            releases++;
++            trim();
++        };
 +        r.idle(kHourMs);
-+        before = g_live;
-+        {
-+            std::unique_ptr<cr::Client> map(new cr::Client("producer", r.path));
-+            std::unique_ptr<RawApp> app(new RawApp(r.path));
-+            r.clients = {map.get()};
-+            app->send("{\"op\":\"hello\",\"app\":\"dials\",\"proto\":1}");
-+            app->send("{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"content\",\"x\":334,"
-+                      "\"y\":318,\"w\":296,\"h\":108,\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}");
-+            app->send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":76,\"w\":1632,\"h\":540,"
-+                      "\"mask_mode\":1}");
-+            r.idle(2000);
-+            cr::LayerOptions lo;
-+            lo.target = "panel";
-+            lo.hosted = "map";
-+            lo.x = 144;
-+            lo.y = 76;
-+            lo.w = w;
-+            lo.h = h;
-+            cr::VideoOptions vo;
-+            vo.w = w;
-+            vo.h = h;
-+            vo.map_updates = true;
-+            std::string state;
-+            map->on_layer = [&state](uint32_t, const std::string &s, const std::string &) { state = s; };
-+            const uint32_t video = map->video(lo, vo);
-+            auto drive = [&](int64_t n) {
++        never = g_live;
++        auto visit = [&](int64_t n) {
++            Visit v;
++            const int before = releases;
++            {
++                std::unique_ptr<cr::Client> map(new cr::Client("producer", r.path));
++                std::unique_ptr<RawApp> app(new RawApp(r.path));
++                r.clients = {map.get()};
++                app->send("{\"op\":\"hello\",\"app\":\"dials\",\"proto\":1}");
++                app->send("{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"content\",\"x\":334,"
++                          "\"y\":318,\"w\":296,\"h\":108,\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}");
++                app->send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":76,\"w\":1632,\"h\":540,"
++                          "\"mask_mode\":1}");
++                r.idle(2000);
++                cr::LayerOptions lo;
++                lo.target = "panel";
++                lo.hosted = "map";
++                lo.x = 144;
++                lo.y = 76;
++                lo.w = w;
++                lo.h = h;
++                cr::VideoOptions vo;
++                vo.w = w;
++                vo.h = h;
++                vo.map_updates = true;
++                std::string state;
++                map->on_layer = [&state](uint32_t, const std::string &s, const std::string &) { state = s; };
++                const uint32_t video = map->video(lo, vo);
++                const FakeGraph *g = r.gpu.graph("panel");
++                const uint64_t flushes = g ? g->flushes : 0;
 +                for (int64_t k = 0; k < n; k++) {
 +                    const std::vector<uint8_t> &p = f[(size_t)(k % (int64_t)f.size())];
 +                    map->frame(video, p.data(), p.size(), (uint32_t)k);
 +                    r.idle(33);
 +                    app->drain();
++                    if (k == n / 8) {
++                        v.early = g_live;
++                        v.early_kb = resident_kb();
++                    }
 +                }
-+            };
-+            drive(pictures / 8);
-+            warm = g_live;
-+            resident_warm = resident_kb();
-+            drive(pictures - pictures / 8);
-+            end = g_live;
-+            resident_end = resident_kb();
-+            while_shown = releases;
-+            shown = state == "shown";
-+            FakeGraph *g = r.gpu.graph("panel");
-+            flushes = g ? g->flushes : 0;
-+            if (g)
-+                for (int q : g->visible())
-+                    masked = masked || g->shown.quads.at(q).uniforms.count("u_dial");
-+            r.clients.clear();
-+        }
-+        /* the car still on: the app gone, or the map back on the phone */
-+        r.idle(2 * Service::kTrimMs);
++                v.late = g_live;
++                v.late_kb = resident_kb();
++                v.shown = state == "shown";
++                if (g && g == r.gpu.graph("panel")) {
++                    v.flushes = g->flushes - flushes;
++                    for (int q : g->visible())
++                        v.masked = v.masked || g->shown.quads.at(q).uniforms.count("u_dial");
++                }
++                released = released && releases == before;   /* not while it shows */
++                r.clients.clear();
++            }
++            /* the car still on: the app gone, or the map back on the phone */
++            r.idle(2 * Service::kTrimMs);
++            released = released && releases == before + 1;
++            all_shown = all_shown && v.shown && v.masked;
++            return v;
++        };
++        visit((int64_t)StageTimes::kKeep * StageTimes::kWindowMs / 33 + 600);
++        once = g_live;
++        drive = visit(pictures);
 +        after = g_live;
-+        resident_after = resident_kb();
++        after_kb = resident_kb();
++        for (int i = 0; i < visits; i++) {
++            visit(30);
++            if (i + 1 == visits / 2)
++                half = g_live;
++        }
++        last = g_live;
++        last_kb = resident_kb();
 +    });
++    std::printf("     the first map gone, %+lld live bytes kept once and for all (shaders, the last minutes' timings)\n",
++                once - never);
 +    std::printf("     %lld pictures (%lld min of driving), %llu shown: live bytes %+lld from the first %lld on; "
-+                "%+lld left once the map is gone\n",
-+                (long long)pictures, (long long)(pictures * 33 / 60000), (unsigned long long)flushes, end - warm,
-+                (long long)(pictures / 8), after - before);
-+    if (resident_warm)
-+        std::printf("     the process's memory: %ld KB after the first ones, %ld KB at the end, %ld KB once the map is gone\n",
-+                    resident_warm, resident_end, resident_after);
-+    ok("the map shown inside the dials all along", shown && masked && flushes > (uint64_t)pictures / 8);
-+    ok("a moving map: each picture takes the place of the last, nothing piles up", end - warm <= kSlack);
-+    ok("the map gone: what it took given back at once, the free memory released, the unit still on",
-+       after - before <= kSlack && while_shown == 0 && releases == 1);
-+    ok("the process itself no bigger at the end of the drive (Linux)", resident_end - resident_warm <= 2048);
++                "%+lld once the map is gone again\n",
++                (long long)pictures, (long long)(pictures * 33 / 60000), (unsigned long long)drive.flushes,
++                drive.late - drive.early, (long long)(pictures / 8), after - once);
++    std::printf("     %d more visits of the map: live bytes %+lld over them, %+lld over the last half\n", visits,
++                last - after, last - half);
++    if (drive.early_kb)
++        std::printf("     the process's memory: %ld KB after the first pictures, %ld KB at the end, %ld KB once the map is "
++                    "gone, %ld KB after the visits\n",
++                    drive.early_kb, drive.late_kb, after_kb, last_kb);
++    ok("the map shown inside the dials all along, and at each visit", all_shown && drive.flushes > (uint64_t)pictures / 8);
++    ok("a moving map: each picture takes the place of the last, nothing piles up", drive.late - drive.early <= kTimings);
++    ok("the map gone, the unit still on: what it took given back", after - once <= kTimings);
++    ok("the map coming and going: nothing more kept each time", last - half <= kTimings && last - once <= kTimings);
++    ok("free memory released once after each, never while the map shows", released && releases == visits + 2);
++    ok("the process itself no bigger at the end of the drive, and smaller by megabytes once the map is gone (Linux)",
++       !drive.early_kb || (drive.late_kb - drive.early_kb <= 2048 && drive.late_kb - after_kb >= 5 * 1024));
 +}
 +
  int main(int argc, char **argv)
  {
      signal(SIGPIPE, SIG_IGN);
-@@ -365,6 +502,8 @@ int main(int argc, char **argv)
+@@ -365,6 +544,8 @@ int main(int argc, char **argv)
          clients(hours);
      if (part == "all" || part == "session")
          session();
 +    if (part == "all" || part == "stream")
-+        stream(argc > 2 ? hours * 3600 * 30 : 8000);
++        stream(argc > 2 ? hours * 3600 * 30 : 20000, argc > 3 ? std::atoi(argv[3]) : 200);
      struct stat left;
      ok("each rig's folder removed, its counters.txt and stages.txt with it",
         stat(("/tmp/crs-idle-test-" + std::to_string(getpid())).c_str(), &left) != 0);

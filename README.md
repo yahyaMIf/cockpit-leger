@@ -60,7 +60,7 @@ Tout se construit sur GitHub (`.github/workflows/construire.yml`). À la main :
 
 ```bash
 node test/appli_test.js                              # le comportement de l'appli
-node --expose-gc test/memoire_test.js 3              # trois heures de route simulées
+node --expose-gc test/memoire_test.js 12             # douze heures de route simulées
 python3 outils/assembler.py && node test/paquet_test.js
 outils/affichage.sh officiel                         # cluster-render 0.11.0 + affichage/*.patch
 make -C officiel/native/cluster-render test
