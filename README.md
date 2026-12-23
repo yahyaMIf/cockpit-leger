@@ -31,7 +31,7 @@ La bande du virage n'apparaît que si l'appli du téléphone envoie le virage à
 
 - L'appli lit six informations de la voiture (sept avec l'option Sport), et ne pose aucune question aux calculateurs.
 - Pas de capture d'écran, pas de musique, pas de pneus, pas de polices chinoises : ces fonctions de Cockpit+ ne sont pas reprises.
-- Chaque image de la carte remplace la précédente. Quand la carte quitte le compteur, l'appli efface tout ce qu'elle a envoyé au bout de 5 secondes, et l'outil d'affichage rend sa mémoire au bout de 10, sans attendre l'arrêt de la voiture.
+- Chaque image de la carte remplace la précédente. Quand la carte quitte le compteur, l'appli efface tout ce qu'elle a envoyé au bout de 5 secondes, et l'outil d'affichage rend sa mémoire au bout de 10, sans attendre l'arrêt de la voiture. Aux tests, deux heures d'images puis 1 500 départs de la carte n'y ajoutent rien.
 - Dans les mouvements rapides, la partie de la carte cachée par les cadrans (15 %) ne coûte presque rien.
 
 Le gain n'est pas mesuré. La carte est plus grande que celle de l'outil officiel : une image en mouvement représente environ 1,7 fois plus de données, et 25 % de moins que la carte de 1632 x 720 de Cockpit+.

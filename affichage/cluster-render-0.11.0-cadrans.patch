@@ -84,7 +84,7 @@ index 6d25770..716215c 100644
  	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
  
 diff --git a/native/cluster-render/PROTOCOL.md b/native/cluster-render/PROTOCOL.md
-index bdb9374..00ac379 100644
+index bdb9374..43c8452 100644
 --- a/native/cluster-render/PROTOCOL.md
 +++ b/native/cluster-render/PROTOCOL.md
 @@ -1,5 +1,7 @@
@@ -141,7 +141,7 @@ index bdb9374..00ac379 100644
    though its canvases, assets and layers together still can. A canvas
    the display draws every frame costs its GPU while something shown samples
    it: a still picture takes `once`.
-@@ -915,6 +917,31 @@ videos only, and not for videos the target draws through one composite.
+@@ -915,6 +917,35 @@ videos only, and not for videos the target draws through one composite.
  Send them only to a service whose hello has `host_edge` 1 (an older one
  ignores them, and draws no edge).
  
@@ -161,6 +161,10 @@ index bdb9374..00ac379 100644
 + "layout":"my_app/dials","mask_mode":1,"mask_feather":52}
 +```
 +
++A video that has to share one picture with another of its target (a third one
++on the display, more than it holds buffers for) cannot be cut: it is not drawn
++meanwhile (its layer `waiting`), rather than whole over the dials.
++
 +A host has a mask or an edge, not both (`mask_mode or an edge, not both`).
 +Where the display does not take the mask's shaders the host is refused
 +(`mask_mode is not available on this display`): the map stays where it was,
@@ -173,7 +177,7 @@ index bdb9374..00ac379 100644
  ### The host's layout
  
  A host may name the picture it wants of the hosted producer in its rect:
-@@ -1201,7 +1228,7 @@ Every JSON message has `ev`.
+@@ -1201,7 +1232,7 @@ Every JSON message has `ev`.
  
  | ev | Fields | When |
  |---|---|---|
@@ -305,7 +309,7 @@ index 54811f4..85e529d 100644
      const n = sentByThm.length;
      thm._event({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720' });
 diff --git a/native/cluster-render/src/compositor.cpp b/native/cluster-render/src/compositor.cpp
-index 028daa7..3bfd8ac 100644
+index 028daa7..c61330d 100644
 --- a/native/cluster-render/src/compositor.cpp
 +++ b/native/cluster-render/src/compositor.cpp
 @@ -1,5 +1,7 @@
@@ -378,7 +382,16 @@ index 028daa7..3bfd8ac 100644
  uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
  {
      if (target < 0 || target >= (int)targets_.size()) {
-@@ -554,14 +603,15 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
+@@ -510,6 +559,8 @@ void Compositor::attach(Entry &e, Target &t)
+         e.layer->hold_scene(nullptr);
+     }
+     mark(e, e.layer->id(), t);
++    if (e.layer->layer_kind() == LayerKind::Video)
++        cut_video(e.layer->target(), e);   /* from its first picture: never whole over the dials */
+     if (!e.layer->attach(t.graph.get(), now_ms_, &err)) {
+         e.error = err;
+         log_error("layer %u (%s): %s", e.layer->id(), e.layer->kind(), err.c_str());
+@@ -554,14 +605,15 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
      const bool pan = vp.pan_blocks && vp.h % 4 == 0;
      const bool packed_only = pan && vp.always_packed;
      const size_t atlas = (size_t)vp.w * crk::atlas_height(vp.h);
@@ -397,7 +410,7 @@ index 028daa7..3bfd8ac 100644
          map_tried_ = true;
          std::string why;
          map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);
-@@ -570,9 +620,9 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
+@@ -570,9 +622,9 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
          if (!edge_fx_[2])
              log_warn("map dictionary unavailable: %s", why.c_str());
      }
@@ -410,7 +423,7 @@ index 028daa7..3bfd8ac 100644
      v->time_steps(&stage_times_);
      e.layer.reset(v);
      e.layer->params = lp;
-@@ -1993,6 +2043,8 @@ std::string Compositor::scene_text(uint32_t id) const
+@@ -1993,6 +2045,8 @@ std::string Compositor::scene_text(uint32_t id) const
                            edge_tried_ && !edge_fx_[0] ? ", not drawn here" : "");
              text += b;
          }
@@ -419,28 +432,42 @@ index 028daa7..3bfd8ac 100644
      }
      return text;
  }
-@@ -2430,13 +2482,18 @@ void Compositor::arrange(int64_t now_ms)
+@@ -2398,9 +2452,15 @@ void Compositor::arrange(int64_t now_ms)
+             Entry &e = layers_[t.arr.order[pos]];
+             if (!e.composited && !e.layer->attached())
+                 continue;
++            const bool cut_off = uncut((int)ti, e);
++            if (cut_off && !e.uncut)
++                log_warn("target %s: layer %u shares one picture with another video, which cannot be cut to the dials: "
++                         "not drawn until it has its own",
++                         slots_->targets()[ti].name.c_str(), t.arr.order[pos]);
++            e.uncut = cut_off;
+             const bool drawn =
+                 std::find(t.arr.drawn.begin(), t.arr.drawn.end(), t.arr.order[pos]) != t.arr.drawn.end() &&
+-                assets_clean(e);
++                assets_clean(e) && !cut_off;
+             const int32_t order = draw_order(t.over, *e.layer, pos);
+             /* A composite not attached draws none of its sources. */
+             if (e.composited ? cv : e.layer->layer_kind() == LayerKind::Video) {
+@@ -2429,14 +2489,12 @@ void Compositor::arrange(int64_t now_ms)
+                 mark(e, t.arr.order[pos], t);
              }
              if (e.layer->layer_kind() == LayerKind::Video) {
-                 VideoEdge ed = edge_for((int)ti, e);
+-                VideoEdge ed = edge_for((int)ti, e);
 -                if (ed.on() && !edge_effects())
-+                if ((ed.on() && !edge_effects()) || (ed.dials && !dial_effects()))
-                     ed = VideoEdge();
-                 auto *video = static_cast<VideoLayer *>(e.layer.get());
+-                    ed = VideoEdge();
+-                auto *video = static_cast<VideoLayer *>(e.layer.get());
 -                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {
-+                const bool wide = video->video().w == kDialMapW;
-+                if (video->set_edge(ed, edge_fx_[0],
-+                                    !video->dictionary() ? edge_fx_[1] : wide ? wide_fx_[1] : edge_fx_[2], dial_fx_[0],
-+                                    dial_fx_[!video->dictionary() ? 1 : wide ? 3 : 2])) {
++                if (cut_video((int)ti, e)) {
                      t.dirty = true;
                      mark(e, t.arr.order[pos], t);
                  }
-+                if (video->edge_refused())
++                if (static_cast<VideoLayer *>(e.layer.get())->edge_refused())
 +                    mark_arrangement_dirty();   /* tried again at the next tick */
              }
          }
          if (t.composite && t.composite->arranged())
-@@ -2514,14 +2571,14 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
+@@ -2514,14 +2572,30 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
              continue;
          for (const auto &hk : s.hosts) {
              const Host &h = hk.second;
@@ -454,11 +481,47 @@ index 028daa7..3bfd8ac 100644
      const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
 -    return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();
 +    return lh && lh->host.edge.any() ? clamped(lh->host.edge) : VideoEdge();
++}
++
++bool Compositor::uncut(int ti, const Entry &e) const
++{
++    return e.composited && edge_for(ti, e).dials;
++}
++
++bool Compositor::cut_video(int ti, Entry &e)
++{
++    VideoEdge ed = edge_for(ti, e);
++    if ((ed.on() && !edge_effects()) || (ed.dials && !dial_effects()))
++        ed = VideoEdge();
++    auto *video = static_cast<VideoLayer *>(e.layer.get());
++    const bool wide = video->video().w == kDialMapW;
++    return video->set_edge(ed, edge_fx_[0], !video->dictionary() ? edge_fx_[1] : wide ? wide_fx_[1] : edge_fx_[2],
++                           dial_fx_[0], dial_fx_[!video->dictionary() ? 1 : wide ? 3 : 2]);
  }
  
  void Compositor::fade(int ti, Target &t, int64_t now_ms)
+@@ -3583,6 +3657,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
+     }
+     if (std::find(t.arr.suspended.begin(), t.arr.suspended.end(), id) != t.arr.suspended.end())
+         return LayerState::Suspended;
++    if (uncut(l.target(), e)) {
++        *reason = "shares one picture with another video: not cut to the dials";
++        return LayerState::Waiting;
++    }
+     const TargetStatus &ts = slots_->status(l.target());
+     if (ts.state == TargetState::Shown && e.drawn)
+         return LayerState::Shown;
+@@ -3741,7 +3819,7 @@ bool Compositor::publish(const TargetSpec &spec, std::string *err)
+             continue;
+         const bool drawn =
+             std::find(t.arr.drawn.begin(), t.arr.drawn.end(), t.arr.order[pos]) != t.arr.drawn.end() &&
+-            assets_clean(e);
++            assets_clean(e) && !uncut(ti, e);
+         const int32_t order = draw_order(t.over, *e.layer, pos);
+         if (e.composited && t.composite)
+             t.composite->arrange_source(t.arr.order[pos], drawn, order);
 diff --git a/native/cluster-render/src/compositor.h b/native/cluster-render/src/compositor.h
-index d8c1516..8dba30d 100644
+index d8c1516..64ec776 100644
 --- a/native/cluster-render/src/compositor.h
 +++ b/native/cluster-render/src/compositor.h
 @@ -1,5 +1,7 @@
@@ -480,7 +543,15 @@ index d8c1516..8dba30d 100644
      /* What the contents host, only while each is its target's published
       * scene with its layers graph: a producer moving into it can be drawn;
       * and the live hosts from layers. */
-@@ -978,6 +983,10 @@ private:
+@@ -654,6 +659,7 @@ private:
+         bool drawn = false;
+         int32_t order = -1;
+         bool composited = false;   /* a video drawn by its target's composite */
++        bool uncut = false;        /* its composite cannot cut it to the dials: said so once */
+         bool placed = false;       /* a video the plans have placed (reconcile) */
+         bool composable = false;   /* a video's composability, as the last plan took it */
+         /* A layer of its own: what its target's last flush that went shows
+@@ -978,6 +984,10 @@ private:
      int64_t (*clock_us_)() = nullptr;
      int map_fx_ = 0;
      bool map_tried_ = false;
@@ -491,10 +562,17 @@ index d8c1516..8dba30d 100644
      int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
      int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
      bool text_tried_ = false;
-@@ -990,6 +999,10 @@ private:
+@@ -990,6 +1000,17 @@ private:
      bool edge_effects();
      /* The edge of the host whose rect holds e's video on target ti, or none. */
      VideoEdge edge_for(int ti, const Entry &e) const;
++    /* A composite draws its sources' whole rects (video_composite.h): one
++     * its host wants inside the dials would cover them, so it is not drawn
++     * while it shares one. */
++    bool uncut(int ti, const Entry &e) const;
++    /* The edge or the dials' mask on e's video, none where the display does
++     * not take their shaders. True when what it draws changes. */
++    bool cut_video(int ti, Entry &e);
 +    /* The dials' (dial_map.h): atlas, direct blocks, indexed blocks of a
 +     * 1088x480 picture and of the large map's; all of them or none. */
 +    int dial_fx_[4] = {};
@@ -1310,7 +1388,7 @@ index a3b85bb..ec7d55d 100644
      std::vector<uint8_t> block_mask_, block_scratch_;   /* always_packed's blocks to write, packed */
      std::vector<crk::PixelRect> packed_out_;
 diff --git a/native/cluster-render/test/compositor_test.cpp b/native/cluster-render/test/compositor_test.cpp
-index 01ca16e..b8bf959 100644
+index 01ca16e..4fb4fc2 100644
 --- a/native/cluster-render/test/compositor_test.cpp
 +++ b/native/cluster-render/test/compositor_test.cpp
 @@ -1,5 +1,7 @@
@@ -1356,7 +1434,7 @@ index 01ca16e..b8bf959 100644
              v.block_quad = kv.first;
          }
      }
-@@ -526,6 +530,406 @@ static void map_stream()
+@@ -526,6 +530,494 @@ static void map_stream()
      }
  }
  
@@ -1760,10 +1838,98 @@ index 01ca16e..b8bf959 100644
 +    }());
 +}
 +
++/* A map its host wants inside the dials that has to share one picture with
++ * another video (past the video buffers the display holds): a composite
++ * draws whole rects, so the map is not drawn rather than over the dials. */
++static void dials_composed()
++{
++    CompositorLimits lim = large_limits();
++    lim.videos = 1;   /* two videos on a target compose */
++    Rig r(5500 * 1024, lim);
++    std::string err;
++    r.comp->add_effect(1, r.panel, params(Klass::Content, R(334, 318, 296, 108)), "", kDialSpeed, 0, r.now, &err);
++    LayerParams lp = params(Klass::Content, kDialRect);
++    lp.hosted = "map";
++    VideoParams vp;
++    vp.w = DW;
++    vp.h = DH;
++    vp.level_bits = 0;
++    vp.map_updates = true;
++    const uint32_t id = r.comp->add_video(2, r.panel, lp, vp, r.now, &err);
++    Host h;
++    h.rect = kDialRect;
++    h.src = R(0, 0, W, H);
++    h.edge.dials = true;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    const std::vector<uint8_t> a = large_frame(1, false);
++    static_cast<VideoLayer *>(r.comp->layer(2, id))->offer(a.data(), r.now);
++    FakeGraph *g = nullptr;
++    /* the quads showing over the map's rect: cut to the dials, or whole */
++    auto over = [&](bool cut) {
++        int n = 0;
++        if (g)
++            for (const auto &kv : g->shown.quads)
++                n += kv.second.visible && kv.second.r.w == DW && kv.second.r.h == DH &&
++                     (kv.second.uniforms.count("u_dial") != 0) == cut;
++        return n;
++    };
++    int whole = 0;   /* the most seen whole at once, in every flush */
++    auto watch = [&](int64_t ms) {
++        for (int64_t t = 0; t < ms; t += 10) {
++            r.step(10);
++            g = r.g("panel");
++            whole = std::max(whole, over(false));
++        }
++    };
++    watch(100);
++    r.slots.on_shown(0x01000400, r.now);
++    watch(600);
++    ok("dials: the map inside them from its very first picture, never whole", whole == 0 && over(true) == 1);
++
++    VideoParams cam;
++    cam.w = 320;
++    cam.h = 240;
++    LayerParams cp = params(Klass::Content, R(800, 240, 320, 240));
++    cp.z = 1;
++    const uint32_t other = r.comp->add_video(3, r.panel, cp, cam, r.now, &err);
++    const std::vector<uint8_t> cf((size_t)320 * 360, 128);
++    static_cast<VideoLayer *>(r.comp->layer(3, other))->offer(cf.data(), r.now);
++    watch(1500);
++    bool cam_shown = false;
++    for (const auto &kv : g->shown.quads)
++        cam_shown = cam_shown || (kv.second.visible && kv.second.r.x == 800 && kv.second.r.w == 320);
++    std::string why;
++    ok("dials: the map sharing one picture with another video: not drawn rather than over the dials, and said so",
++       r.comp->composite(r.panel) && cam_shown && whole == 0 && over(true) == 0 &&
++           r.comp->state(id, &why) == LayerState::Waiting && has(why, "dials"));
++
++    h.edge.dials = false;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(600);
++    const bool plain = over(false) == 1 && r.comp->state(id, &why) == LayerState::Shown;
++    h.edge.dials = true;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(60);
++    ok("dials: ... drawn there without a mask, and gone again with it", plain && over(false) == 0 && over(true) == 0);
++
++    const TargetSpec &spec = r.slots.targets()[r.panel];
++    r.comp->unpublish(spec);
++    r.comp->publish(spec, &err);
++    whole = 0;
++    watch(600);
++    ok("dials: ... nor in a scene published anew", whole == 0 && over(true) == 0);
++
++    r.comp->remove(3, other);
++    whole = 0;
++    watch(1500);
++    ok("dials: the other video gone: the map back, inside the dials", whole == 0 && over(true) == 1 &&
++                                                                         r.comp->state(id, &why) == LayerState::Shown);
++}
++
  static void packed_motion()
  {
      Rig r(1000 * 1024);   /* 1000 KB/s: a whole atlas (783,360 B) is 0.77 s of budget */
-@@ -4143,6 +4547,10 @@ int main()
+@@ -4143,6 +4635,11 @@ int main()
      packed_motion();
      map_uploads();
      map_stream();
@@ -1771,6 +1937,7 @@ index 01ca16e..b8bf959 100644
 +    large_map_uploads();
 +    large_map_stream();
 +    dials_drawn();
++    dials_composed();
      always_packed();
      always_packed_again();
      always_packed_scattered();
