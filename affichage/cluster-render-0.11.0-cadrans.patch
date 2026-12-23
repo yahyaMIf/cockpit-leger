@@ -84,7 +84,7 @@ index 6d25770..716215c 100644
  	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
  
 diff --git a/native/cluster-render/PROTOCOL.md b/native/cluster-render/PROTOCOL.md
-index bdb9374..43c8452 100644
+index bdb9374..0f7d8da 100644
 --- a/native/cluster-render/PROTOCOL.md
 +++ b/native/cluster-render/PROTOCOL.md
 @@ -1,5 +1,7 @@
@@ -141,7 +141,7 @@ index bdb9374..43c8452 100644
    though its canvases, assets and layers together still can. A canvas
    the display draws every frame costs its GPU while something shown samples
    it: a still picture takes `once`.
-@@ -915,6 +917,35 @@ videos only, and not for videos the target draws through one composite.
+@@ -915,6 +917,39 @@ videos only, and not for videos the target draws through one composite.
  Send them only to a service whose hello has `host_edge` 1 (an older one
  ignores them, and draws no edge).
  
@@ -161,6 +161,10 @@ index bdb9374..43c8452 100644
 + "layout":"my_app/dials","mask_mode":1,"mask_feather":52}
 +```
 +
++A map already there stays cut when its host ends or stops being live, until its
++producer, told by the `host` event, takes it away; so does one that comes while
++its host waits. Another host's word replaces it.
++
 +A video that has to share one picture with another of its target (a third one
 +on the display, more than it holds buffers for) cannot be cut: it is not drawn
 +meanwhile (its layer `waiting`), rather than whole over the dials.
@@ -177,7 +181,7 @@ index bdb9374..43c8452 100644
  ### The host's layout
  
  A host may name the picture it wants of the hosted producer in its rect:
-@@ -1201,7 +1232,7 @@ Every JSON message has `ev`.
+@@ -1201,7 +1236,7 @@ Every JSON message has `ev`.
  
  | ev | Fields | When |
  |---|---|---|
@@ -309,7 +313,7 @@ index 54811f4..85e529d 100644
      const n = sentByThm.length;
      thm._event({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720' });
 diff --git a/native/cluster-render/src/compositor.cpp b/native/cluster-render/src/compositor.cpp
-index 028daa7..c61330d 100644
+index 028daa7..e9df0c5 100644
 --- a/native/cluster-render/src/compositor.cpp
 +++ b/native/cluster-render/src/compositor.cpp
 @@ -1,5 +1,7 @@
@@ -423,7 +427,18 @@ index 028daa7..c61330d 100644
      v->time_steps(&stage_times_);
      e.layer.reset(v);
      e.layer->params = lp;
-@@ -1993,6 +2045,8 @@ std::string Compositor::scene_text(uint32_t id) const
+@@ -1829,6 +1881,10 @@ void Compositor::host_decided(int target, LayerHost &lh, const LayerHost *winner
+     lh.live = live;
+     lh.why = why;
+     lh.by = by;
++    if (live && lh.host.edge.dials)
++        dials_[std::make_pair(target, lh.into)] = lh.host.edge;
++    else if (live)
++        dials_.erase(std::make_pair(target, lh.into));
+ }
+ 
+ void Compositor::host_restack(int target, const LayerHost &lh)
+@@ -1993,6 +2049,8 @@ std::string Compositor::scene_text(uint32_t id) const
                            edge_tried_ && !edge_fx_[0] ? ", not drawn here" : "");
              text += b;
          }
@@ -432,7 +447,7 @@ index 028daa7..c61330d 100644
      }
      return text;
  }
-@@ -2398,9 +2452,15 @@ void Compositor::arrange(int64_t now_ms)
+@@ -2398,9 +2456,15 @@ void Compositor::arrange(int64_t now_ms)
              Entry &e = layers_[t.arr.order[pos]];
              if (!e.composited && !e.layer->attached())
                  continue;
@@ -449,7 +464,7 @@ index 028daa7..c61330d 100644
              const int32_t order = draw_order(t.over, *e.layer, pos);
              /* A composite not attached draws none of its sources. */
              if (e.composited ? cv : e.layer->layer_kind() == LayerKind::Video) {
-@@ -2429,14 +2489,12 @@ void Compositor::arrange(int64_t now_ms)
+@@ -2429,14 +2493,12 @@ void Compositor::arrange(int64_t now_ms)
                  mark(e, t.arr.order[pos], t);
              }
              if (e.layer->layer_kind() == LayerKind::Video) {
@@ -467,7 +482,7 @@ index 028daa7..c61330d 100644
              }
          }
          if (t.composite && t.composite->arranged())
-@@ -2514,14 +2572,30 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
+@@ -2514,14 +2576,46 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
              continue;
          for (const auto &hk : s.hosts) {
              const Host &h = hk.second;
@@ -480,7 +495,23 @@ index 028daa7..c61330d 100644
      }
      const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
 -    return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();
-+    return lh && lh->host.edge.any() ? clamped(lh->host.edge) : VideoEdge();
++    const VideoEdge ed = lh ? lh->host.edge : dials_left(ti, e);
++    return ed.any() ? clamped(ed) : VideoEdge();
++}
++
++VideoEdge Compositor::dials_left(int ti, const Entry &e) const
++{
++    if (e.layer->layer_kind() != LayerKind::Video || e.layer->params.hosted.empty())
++        return VideoEdge();
++    const int hosted = slots_->index(e.layer->params.hosted);
++    for (const auto &kv : scenes_)
++        if (kv.second.target == ti && kv.second.hosts.count(hosted) && drawable(kv.first, kv.second))
++            return VideoEdge();
++    for (const auto &kv : layer_hosts_)
++        if (kv.first.first == hosted && kv.second.into == ti && kv.second.owner != e.owner && kv.second.host.edge.dials)
++            return kv.second.host.edge;
++    const auto last = dials_.find(std::make_pair(hosted, ti));
++    return last == dials_.end() ? VideoEdge() : last->second;
 +}
 +
 +bool Compositor::uncut(int ti, const Entry &e) const
@@ -500,7 +531,7 @@ index 028daa7..c61330d 100644
  }
  
  void Compositor::fade(int ti, Target &t, int64_t now_ms)
-@@ -3583,6 +3657,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
+@@ -3583,6 +3677,10 @@ LayerState Compositor::state(uint32_t id, std::string *reason) const
      }
      if (std::find(t.arr.suspended.begin(), t.arr.suspended.end(), id) != t.arr.suspended.end())
          return LayerState::Suspended;
@@ -511,7 +542,7 @@ index 028daa7..c61330d 100644
      const TargetStatus &ts = slots_->status(l.target());
      if (ts.state == TargetState::Shown && e.drawn)
          return LayerState::Shown;
-@@ -3741,7 +3819,7 @@ bool Compositor::publish(const TargetSpec &spec, std::string *err)
+@@ -3741,7 +3839,7 @@ bool Compositor::publish(const TargetSpec &spec, std::string *err)
              continue;
          const bool drawn =
              std::find(t.arr.drawn.begin(), t.arr.drawn.end(), t.arr.order[pos]) != t.arr.drawn.end() &&
@@ -521,7 +552,7 @@ index 028daa7..c61330d 100644
          if (e.composited && t.composite)
              t.composite->arrange_source(t.arr.order[pos], drawn, order);
 diff --git a/native/cluster-render/src/compositor.h b/native/cluster-render/src/compositor.h
-index d8c1516..64ec776 100644
+index d8c1516..1548959 100644
 --- a/native/cluster-render/src/compositor.h
 +++ b/native/cluster-render/src/compositor.h
 @@ -1,5 +1,7 @@
@@ -562,8 +593,14 @@ index d8c1516..64ec776 100644
      int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
      int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
      bool text_tried_ = false;
-@@ -990,6 +1000,17 @@ private:
+@@ -988,8 +998,23 @@ private:
+     int edge_fx_[3] = {};   /* atlas, direct blocks, indexed blocks */
+     bool edge_tried_ = false;
      bool edge_effects();
++    /* The mask of a video marked hosted on ti while no host of it is live
++     * there: of a host that waits, else of the last live one; none for a
++     * scene's. */
++    VideoEdge dials_left(int ti, const Entry &e) const;
      /* The edge of the host whose rect holds e's video on target ti, or none. */
      VideoEdge edge_for(int ti, const Entry &e) const;
 +    /* A composite draws its sources' whole rects (video_composite.h): one
@@ -580,6 +617,17 @@ index d8c1516..64ec776 100644
      int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */
      /* The target's cut-outs to its scene; false where it refused them. */
      bool apply_cuts(Target &t);
+@@ -1034,6 +1059,10 @@ private:
+     std::map<std::pair<int, uint64_t>, LayerHost> layer_hosts_;   /* by (hosted target, owner) */
+     uint64_t layer_host_seq_ = 0;
+     std::map<int, int> held_into_;   /* by hosted target: the into that holds it */
++    /* By (hosted target, into): the mask of the last live host there, if it
++     * had one. A video whose host ended stays cut to the dials until its
++     * producer, told, takes it away (dials_left()). */
++    std::map<std::pair<int, int>, VideoEdge> dials_;
+     /* The scene content id's layers are drawable: its file published with
+      * the layers' graph (what it hosts can be drawn). */
+     bool drawable(uint32_t id, const SceneEntry &s) const;
 diff --git a/native/cluster-render/src/dial_map.cpp b/native/cluster-render/src/dial_map.cpp
 new file mode 100644
 index 0000000..b1dfa60
@@ -1388,7 +1436,7 @@ index a3b85bb..ec7d55d 100644
      std::vector<uint8_t> block_mask_, block_scratch_;   /* always_packed's blocks to write, packed */
      std::vector<crk::PixelRect> packed_out_;
 diff --git a/native/cluster-render/test/compositor_test.cpp b/native/cluster-render/test/compositor_test.cpp
-index 01ca16e..4fb4fc2 100644
+index 01ca16e..9b126d1 100644
 --- a/native/cluster-render/test/compositor_test.cpp
 +++ b/native/cluster-render/test/compositor_test.cpp
 @@ -1,5 +1,7 @@
@@ -1434,7 +1482,7 @@ index 01ca16e..4fb4fc2 100644
              v.block_quad = kv.first;
          }
      }
-@@ -526,6 +530,494 @@ static void map_stream()
+@@ -526,6 +530,579 @@ static void map_stream()
      }
  }
  
@@ -1814,12 +1862,17 @@ index 01ca16e..4fb4fc2 100644
 +    ok("dials: taken again: the masked map back", view.atlas_quad && quad(view.block_quad).visible &&
 +                                                      quad(view.block_quad).uniforms["u_dial"] == at && seen(a, true));
 +
-+    /* The panel published again (its scene taken): the mask with it. */
 +    r.comp->unhost_layers(1, r.map);
 +    r.run(30);
 +    large();
-+    ok("dials: the host gone: the official shader again", text(view.block_quad) != std::string() &&
-+                                                             !has(text(view.block_quad), "dial_alpha"));
++    ok("dials: the host gone: the map inside them still, its producer takes it away once told",
++       has(text(view.block_quad), "dial_alpha") && quad(view.block_quad).visible);
++    h.edge = VideoEdge();
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(30);
++    large();
++    ok("dials: hosted again without a mask: the official shader again", text(view.block_quad) != std::string() &&
++                                                                          !has(text(view.block_quad), "dial_alpha"));
 +
 +    /* A display that does not take the mask's shaders. */
 +    Rig no(5500 * 1024, large_limits());
@@ -1836,6 +1889,86 @@ index 01ca16e..4fb4fc2 100644
 +            n += has(kv.second, "u_dial");
 +        return n == 4;
 +    }());
++}
++
++/* The producer moves its map when it is told that its host came or went.
++ * What it shows on the panel meanwhile is cut to the dials too, whatever
++ * the order and in every flush: never whole over them. */
++static void dials_comings()
++{
++    Rig r(5500 * 1024, large_limits());
++    std::string err;
++    const uint32_t app = r.comp->add_effect(1, r.panel, params(Klass::Content, R(334, 318, 296, 108)), "", kDialSpeed, 0,
++                                            r.now, &err);
++    Host h;
++    h.rect = kDialRect;
++    h.src = R(0, 0, W, H);
++    h.edge.dials = true;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(100);
++    r.slots.on_shown(0x01000400, r.now);
++    r.run(300);
++    const std::vector<uint8_t> a = large_frame(1, false);
++    auto comes = [&] {
++        LayerParams lp = params(Klass::Content, kDialRect);
++        lp.hosted = "map";
++        VideoParams vp;
++        vp.w = DW;
++        vp.h = DH;
++        vp.level_bits = 0;
++        vp.map_updates = true;
++        const uint32_t id = r.comp->add_video(2, r.panel, lp, vp, r.now, &err);
++        static_cast<VideoLayer *>(r.comp->layer(2, id))->offer(a.data(), r.now);
++        return id;
++    };
++    int whole = 0, cut = 0;   /* the most quads drawn whole in a flush; those cut in the last one */
++    auto watch = [&](int64_t ms) {
++        whole = cut = 0;
++        for (int64_t t = 0; t < ms; t += 10) {
++            r.step(10);
++            int n[2] = {0, 0};
++            if (FakeGraph *g = r.g("panel"))
++                for (const auto &kv : g->shown.quads)
++                    if (kv.second.visible && kv.second.r.w == DW && kv.second.r.h == DH)
++                        n[kv.second.uniforms.count("u_dial") ? 1 : 0]++;
++            whole = std::max(whole, n[0]);
++            cut = n[1];
++        }
++    };
++    uint32_t id = comes();
++    watch(500);
++    ok("dials: a map coming to its host: inside them from its very first picture", whole == 0 && cut == 1);
++    r.comp->unhost_layers(1, r.map);
++    watch(300);
++    ok("dials: its host ended, the map not taken away yet: inside them still", whole == 0 && cut == 1);
++    r.comp->remove(2, id);
++    r.run(100);
++    id = comes();
++    watch(500);
++    ok("dials: a map that comes when its host has just gone: inside them too", whole == 0 && cut == 1);
++
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(100);
++    Layer *l = r.comp->layer(1, app);
++    l->params.visible = false;
++    r.comp->changed(l);
++    watch(300);
++    ok("dials: the host's own layers hidden: the same", whole == 0 && cut == 1);
++    l->params.visible = true;
++    r.comp->changed(l);
++    r.run(100);
++    r.comp->remove_owner(1);
++    watch(300);
++    ok("dials: the host's client gone without a word: the same", whole == 0 && cut == 1);
++
++    r.comp->add_effect(4, r.panel, params(Klass::Content, R(334, 318, 296, 108)), "", kDialSpeed, 0, r.now, &err);
++    h.edge = VideoEdge();
++    r.comp->host_layers(4, r.panel, r.map, h, &err);
++    watch(300);
++    const bool hosted = whole == 1 && cut == 0;
++    r.comp->unhost_layers(4, r.map);
++    watch(300);
++    ok("dials: hosted there by an app that asks for no mask: whole, and after it as ever", hosted && whole == 1 && cut == 0);
 +}
 +
 +/* A map its host wants inside the dials that has to share one picture with
@@ -1929,7 +2062,7 @@ index 01ca16e..4fb4fc2 100644
  static void packed_motion()
  {
      Rig r(1000 * 1024);   /* 1000 KB/s: a whole atlas (783,360 B) is 0.77 s of budget */
-@@ -4143,6 +4635,11 @@ int main()
+@@ -4143,6 +4720,12 @@ int main()
      packed_motion();
      map_uploads();
      map_stream();
@@ -1937,6 +2070,7 @@ index 01ca16e..4fb4fc2 100644
 +    large_map_uploads();
 +    large_map_stream();
 +    dials_drawn();
++    dials_comings();
 +    dials_composed();
      always_packed();
      always_packed_again();

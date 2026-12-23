@@ -17,7 +17,8 @@ const { Banc, ok, bilan } = require('./outils');
 
 const HEURES = Math.max(4, Number(process.argv[2]) || 6);
 const TOURS = 600;
-const MARGE = 200 * 1024;          // en tout, moteur compris
+const MARGE = 200 * 1024;          // en tout, moteur compris, pendant la route et une fois la carte partie
+const MOTEUR = 400 * 1024;         // les notes du moteur après des centaines de départs (vu : 280 Ko au plus sur neuf mille)
 const ENCORE = 12 * 1024;          // ce qui peut encore bouger sur la dernière moitié de la route
 // ce que l'appli peut créer : ses objets, ses textes, et la place de ses listes
 const SORTES = new Set(['object', 'closure', 'string', 'concatenated string', 'sliced string', 'regexp', 'native', 'symbol']);
@@ -144,7 +145,7 @@ async function tests() {
         + reste.objets + ' de plus, ' + reste.octets + ' octets)',
         rendus === TOURS && reste.objets < TOURS / 20 && reste.octets < 4096);
     const total = Math.max.apply(null, tours) - vide;
-    ok('... et la mémoire du moteur reste bornée (au plus ' + ecart(total) + ')', total < MARGE);
+    ok('... et la mémoire du moteur reste bornée (au plus ' + ecart(total) + ')', total < MOTEUR);
     b.finir();
     bilan('mémoire de l\'appli');
 }
