@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Teste et construit l'appli et l'outil d'affichage ; les publie quand on le demande (« publier »).
+name: Construire
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publier:
+        description: Publier la version de app.json pour le Store de la voiture
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: construire-${{ github.ref }}-${{ inputs.publier || false }}
+  cancel-in-progress: ${{ !inputs.publier }}
+
+jobs:
+  appli:
+    name: Appli (Node 8, comme dans la voiture)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 8.16.2
+      - name: Comportement
+        run: node test/appli_test.js
+      - name: Mémoire, trois heures de route simulées
+        run: node --expose-gc test/memoire_test.js 3
+      - name: Paquet
+        run: python3 outils/assembler.py
+      - name: Démarrage du paquet
+        run: node test/paquet_test.js
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: appli
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  affichage:
+    name: Outil d'affichage (tests et construction)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.12.0
+      - run: outils/affichage.sh officiel
+      # Mesa dessine vraiment la carte dans les cadrans (dial_gl_check), au lieu de passer le test
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgles2 libegl-mesa0 libgl1-mesa-dri
+      - name: Tests
+        run: make -C officiel/native/cluster-render test DIAL_PICTURE="$PWD/apercu.ppm"
+        env:
+          CR_REQUIRE_GL: 1
+      - name: Construction pour la voiture
+        run: |
+          for essai in 1 2 3; do make -s -C officiel/native/cluster-render image && break; sleep 10; done
+          (cd officiel && node release/release.js build cluster-render)
+          mkdir sortie
+          cp officiel/release/out/cluster-render@*.tgz sortie/
+          cp officiel/release/out/catalog.json sortie/affichage.json
+          python3 outils/apercu.py apercu.ppm sortie/apercu.png
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: affichage
+          path: sortie/
+          if-no-files-found: error
+
+  voiture:
+    name: Outil d'affichage (compilateur de la voiture)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: outils/affichage.sh officiel
+      - run: for essai in 1 2 3; do make -s -C officiel/native/cluster-render image && break; sleep 10; done
+      - run: make -C officiel/native/cluster-render test-x86
+
+  duree:
+    name: Outil d'affichage (deux heures d'images)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: outils/affichage.sh officiel
+      - run: make -j4 -C officiel/native/cluster-render build/host/idle_memory_test
+      - run: time officiel/native/cluster-render/build/host/idle_memory_test stream 2
+
+  publier:
+    name: Publication pour le Store
+    if: github.event_name == 'workflow_dispatch' && inputs.publier
+    needs: [appli, affichage, voiture, duree]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      # une version publiée n'est jamais remplacée : gh refuse si elle existe
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=v$(node -p "require('./apps/cockpit_leger/app.json').version")
+          node outils/catalogue.js dist "$V" "$GITHUB_REPOSITORY"
+          gh release create "$V" dist/*.tgz dist/apercu.png --target "$GITHUB_SHA" --title "Cockpit léger $V" --notes-file docs/version.md
+          if gh release view catalog >/dev/null 2>&1; then
+            gh release upload catalog dist/catalog.json dist/cockpit_leger.png --clobber
+          else
+            gh release create catalog dist/catalog.json dist/cockpit_leger.png --target "$GITHUB_SHA" --latest=false \
+              --title 'Catalogue du Store' --notes "Lu par le Store de la voiture : la liste de la version en cours."
+          fi

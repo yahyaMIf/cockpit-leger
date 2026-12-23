@@ -1,0 +1,219 @@
+{
+  "id": "cockpit_leger",
+  "title": "Cockpit léger",
+  "description": "La carte du téléphone (Waze, Google Maps, Plans) en grand dans les cadrans du compteur, avec la vitesse. Version modifiée et allégée de ID7 Cockpit+ de Hyperionism (国境线).",
+  "version": "1.0.0",
+  "autostart": true,
+  "license": "GPL-3.0-only",
+  "vendor": "yahyaMIf",
+  "originalAuthor": "Hyperionism (国境线)",
+  "originalRepository": "https://github.com/Hyperionism/idrive7-cockpit-plus",
+  "modified": "2026-12-23, yahyaMIf",
+  "repoTitle": "Code source",
+  "repoLink": "github.com/yahyaMIf/cockpit-leger",
+  "loggingId": "CKLG",
+  "mguHmi": [
+    "ID7"
+  ],
+  "requires": {
+    "cluster-render": "3.11.0",
+    "waze-on-cluster": "0.20.0"
+  },
+  "config": {
+    "scaling": {
+      "speed": {
+        "factor": 0.015625,
+        "offset": 0,
+        "invalid": 65535
+      }
+    }
+  },
+  "signals": {
+    "de.bmw.infotainment.vehicle.Vehicle2": {
+      "statusCarSpeed2": "rs"
+    },
+    "de.bmw.infrastructure.VehicleCondition": {
+      "_optional": "la carte passe en grand même moteur arrêté",
+      "VehicleCondition": "s",
+      "vehicleConditionNoCrc": "s"
+    },
+    "de.bmw.infotainment.connectivity.telephony.ConnectivityAggregator": {
+      "_optional": "la carte reste en grand pendant un appel",
+      "aggregatedCallState": "rs"
+    },
+    "de.bmw.infotainment.drivingexcitement.FES": {
+      "_optional": "le réglage « petite carte en mode Sport » n'a pas d'effet",
+      "statusFESVehicleDynamicSwitchHMI": "rs"
+    }
+  },
+  "screens": [
+    {
+      "name": "ACCUEIL",
+      "kind": "menu",
+      "title": "Cockpit léger",
+      "repoLink": true,
+      "settings": [
+        [
+          "tworow",
+          "ETAT",
+          "État"
+        ],
+        "actif",
+        "vitesse",
+        "mode_vitesse",
+        "unite",
+        "bande",
+        [
+          "tworow",
+          "ETAT_VIRAGE",
+          "Bande du virage"
+        ],
+        "bord",
+        "moteur",
+        "sport",
+        "vue_bmw",
+        [
+          "button",
+          "BTN_APROPOS",
+          "À propos…"
+        ]
+      ]
+    },
+    {
+      "name": "APROPOS",
+      "kind": "menu",
+      "title": "À propos",
+      "repoLink": false,
+      "items": [
+        [
+          "tworow",
+          "MENTION_1",
+          "Cockpit léger"
+        ],
+        [
+          "tworow",
+          "MENTION_2",
+          "ID7 Cockpit+"
+        ],
+        [
+          "tworow",
+          "MENTION_3",
+          "Licence"
+        ],
+        [
+          "tworow",
+          "MENTION_4",
+          "Textes complets"
+        ]
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "key": "actif",
+      "label": "Carte en grand dans les cadrans",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "vitesse",
+      "label": "Vitesse à gauche",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "mode_vitesse",
+      "label": "Valeur de la vitesse",
+      "type": "choice",
+      "default": "compteur",
+      "options": [
+        [
+          "compteur",
+          "Proche du compteur BMW"
+        ],
+        [
+          "exacte",
+          "Vitesse exacte"
+        ]
+      ]
+    },
+    {
+      "key": "unite",
+      "label": "Unité",
+      "type": "choice",
+      "default": "auto",
+      "options": [
+        [
+          "auto",
+          "Comme la voiture"
+        ],
+        [
+          "kmh",
+          "km/h"
+        ],
+        [
+          "mph",
+          "mph"
+        ]
+      ]
+    },
+    {
+      "key": "bande",
+      "label": "Virage et heure d'arrivée",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "bord",
+      "label": "Bord fondu de la carte",
+      "type": "choice",
+      "default": "normal",
+      "options": [
+        [
+          "serre",
+          "Étroit"
+        ],
+        [
+          "normal",
+          "Normal"
+        ],
+        [
+          "large",
+          "Large"
+        ],
+        [
+          "m",
+          "Très large (compteur M)"
+        ]
+      ]
+    },
+    {
+      "key": "moteur",
+      "label": "Seulement moteur en marche",
+      "type": "bool",
+      "default": true
+    },
+    {
+      "key": "sport",
+      "label": "Petite carte en mode Sport",
+      "type": "bool",
+      "default": false
+    },
+    {
+      "key": "vue_bmw",
+      "label": "Listes et vue d'assistance BMW",
+      "type": "choice",
+      "default": "bmw",
+      "options": [
+        [
+          "bmw",
+          "Passent devant la carte"
+        ],
+        [
+          "carte",
+          "Restent sous la carte"
+        ]
+      ]
+    }
+  ]
+}

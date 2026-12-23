@@ -1,0 +1,2524 @@
+diff --git a/native/cluster-render/CHANGELOG.md b/native/cluster-render/CHANGELOG.md
+index 08c789f..f694a9c 100644
+--- a/native/cluster-render/CHANGELOG.md
++++ b/native/cluster-render/CHANGELOG.md
+@@ -2,6 +2,15 @@
+ 
+ ## Unreleased
+ 
++## 3.11.0
++
++cockpit-leger's modified version of 0.11.0 (2026-12-23, by yahyaMIf; not
++made or checked by cluster-render's author). An app that hosts the map can
++have it drawn inside BMW's dials, fading out before their scales, and a map
++layout of 1632x540 is uploaded with the same savings as the usual one, less
++the blocks the dials hide. The panel steps aside for BMW's assisted driving
++view and for its phone and media list.
++
+ ## 0.11.0
+ 
+ An app that hosts the map can name the place for its turn card there, and the
+diff --git a/native/cluster-render/Makefile b/native/cluster-render/Makefile
+index 6d25770..716215c 100644
+--- a/native/cluster-render/Makefile
++++ b/native/cluster-render/Makefile
+@@ -1,5 +1,7 @@
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ # Copyright (C) 2026 Robert Nisipeanu
++# Modified 2026-12-23 by yahyaMIf for cockpit-leger: dial_map, its display check
++# and the memory test of a long stream.
+ 
+ # cluster-render: the one service that draws on the instrument cluster and
+ # the HUD for every app (README.md), and kit/, the pixel path it shares with
+@@ -61,7 +63,7 @@ T = $(BUILD)/target
+ H = $(BUILD)/host
+ 
+ KIT_SRC  = kit/dirty_tiles.cpp kit/yuv_atlas.cpp kit/block_pack.cpp
+-CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/map_upload.cpp src/stage_times.cpp src/video_layer.cpp \
++CORE_SRC = src/slots.cpp src/governor.cpp src/stack.cpp src/recv_buffer.cpp src/layer.cpp src/map_upload.cpp src/dial_map.cpp src/stage_times.cpp src/video_layer.cpp \
+            src/video_composite.cpp src/mesh_layer.cpp src/occlusion.cpp src/asset.cpp src/canvas.cpp src/curves.cpp src/compositor.cpp src/scene_file.cpp \
+            src/scene_edit.cpp src/text_layer.cpp \
+            src/server.cpp src/service.cpp src/dcsm2_port.cpp src/dcsm27_port.cpp src/ramses_console.cpp \
+@@ -81,6 +83,7 @@ CPP_TESTS = $(H)/log_test $(H)/stage_times_test $(H)/slots_test $(H)/governor_te
+ 	$(H)/service_test $(H)/idle_memory_test \
+ 	$(H)/dcsm2_port_test $(H)/ramses_console_test $(H)/ramses_dlt_test $(H)/dcsm27_port_test $(H)/generation_test $(H)/holds_test \
+ 	$(H)/head_unit_test $(H)/refused_test $(H)/recv_buffer_test $(H)/scene_test $(H)/settings_test $(H)/text_gl_check \
++	$(H)/dial_gl_check \
+ 	$(H)/loss_guard_test
+ 
+ all: test
+@@ -89,10 +92,10 @@ all: test
+ # target (--output-sync keeps a test's lines together); occlusion_test, the
+ # longest, in parts (its --part I/N), one per entry of OCC_PART_IDS.
+ OCC_PART_IDS = 0 1 2 3 4 5 6 7
+-IDLE_PARTS = alone clients session
++IDLE_PARTS = alone clients session stream
+ KIT_RUNS = $(patsubst $(H)/%_test,run-%,$(KIT_TESTS))
+-CPP_RUNS = $(patsubst $(H)/%_test,run-%,$(filter-out $(H)/occlusion_test $(H)/idle_memory_test $(H)/text_gl_check,$(CPP_TESTS))) \
+-	$(addprefix run-occlusion.,$(OCC_PART_IDS)) $(addprefix run-idle_memory.,$(IDLE_PARTS)) run-text_gl_check
++CPP_RUNS = $(patsubst $(H)/%_test,run-%,$(filter-out $(H)/occlusion_test $(H)/idle_memory_test $(H)/text_gl_check $(H)/dial_gl_check,$(CPP_TESTS))) \
++	$(addprefix run-occlusion.,$(OCC_PART_IDS)) $(addprefix run-idle_memory.,$(IDLE_PARTS)) run-text_gl_check run-dial_gl_check
+ RUN_JOBS ?= $(JOBS)
+ 
+ test:
+@@ -120,6 +123,10 @@ run-refused: $(H)/refused_test
+ run-text_gl_check: $(H)/text_gl_check
+ 	$(H)/text_gl_check
+ 
++# DIAL_PICTURE: where to write what it draws, a PPM (none: nowhere)
++run-dial_gl_check: $(H)/dial_gl_check
++	$(H)/dial_gl_check $(DIAL_PICTURE)
++
+ test-js: $(H)/host_service
+ 	$(NODE) js/test/client_test.js $(H)/host_service
+ 
+@@ -243,6 +250,10 @@ $(H)/settings_test: $(O)/test/settings_test.o $(O)/src/settings.o $(O)/src/confi
+ $(H)/text_gl_check: $(O)/test/text_gl_check.o $(CORE_OBJ)
+ 	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
+ 
++# The map drawn inside the dials (src/dial_map.h), likewise.
++$(H)/dial_gl_check: $(O)/test/dial_gl_check.o $(CORE_OBJ)
++	$(CXX) $(CXXFLAGS) -o $@ $^ -ldl -lpthread
++
+ $(H)/service_test: $(O)/test/service_test.o $(CORE_OBJ) $(O)/client/client.o $(O)/client/text.o
+ 	$(CXX) $(CXXFLAGS) -o $@ $^ -lpthread
+ 
+diff --git a/native/cluster-render/PROTOCOL.md b/native/cluster-render/PROTOCOL.md
+index bdb9374..00ac379 100644
+--- a/native/cluster-render/PROTOCOL.md
++++ b/native/cluster-render/PROTOCOL.md
+@@ -1,5 +1,7 @@
+ <!-- SPDX-License-Identifier: MPL-2.0
+-     Copyright (C) 2026 Robert Nisipeanu -->
++     Copyright (C) 2026 Robert Nisipeanu
++     Modified 2026-12-23 by yahyaMIf for cockpit-leger: the host's mask, and
++     the panel's yield slots. -->
+ 
+ # cluster-render protocol, version 1
+ 
+@@ -54,7 +56,7 @@ lacks.
+ | `stop` | `ref`, `anim` |
+ | `scene` | `ref`, `target`, `file`, `res`, `sha256`, `contend`, `layers`, `layers_order`, `over_order` ([below](#scene-files)); sent again with its ref, another file in place |
+ | `edit` | `ref` (a scene), `lines` ([below](#scene-edits)) |
+-| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)), `layout` ([below](#the-hosts-layout)), `card_x`, `card_top`, `card_w`, `card_bottom` ([below](#the-hosts-turn-card)) |
++| `host` | `ref` (a scene with `layers` 1) or `into` (a target this client's layers are on, [below](#hosting-from-layers)), `target`, `x`, `y`, `w`, `h`, `src_x`, `src_y`, `src_w`, `src_h`, `shown`; optional `edge_top`, `edge_bottom`, `edge_fade`, `edge_dim`, `edge_blur` ([below](#hosting-another-target)), `mask_mode`, `mask_feather` ([below](#the-hosts-mask)), `layout` ([below](#the-hosts-layout)), `card_x`, `card_top`, `card_w`, `card_bottom` ([below](#the-hosts-turn-card)) |
+ | `unhost` | `ref` or `into`, `target`: that host of `target` ends; to a service whose hello has `host_layers` 1 |
+ | `cutout` | `target`, `id` (0-255, default 0), `x`, `y`, `w`, `h`: none of the service's layers on the target draw inside the rect ([below](#cut-outs)); the same `id` again moves it; without `w` and `h`, or either 0, it goes; to a service whose hello has `cutout` 1 |
+ | `drop` | `ref`: a layer, a scene, an asset no layer samples and no font is over (else refused: `asset in use`), a font no text layer draws from (else refused: `font in use`), a canvas nothing draws in or samples (else refused: `canvas in use`), or a value (its links undone) |
+@@ -68,7 +70,7 @@ layer is refused with `too many layers`); a client has at most 16 assets,
+ all clients together 32 (past either: `too many assets`).
+ 
+ Video layers: all clients together have at most 8 (past it: `too many
+-video layers`), each within the service's 16 MB of pixel memory (past it:
++video layers`), each within the service's 24 MB of pixel memory (past it:
+ `the service's pixel memory is full`). The display holds the buffers of at
+ most 2 videos. While that holds every video, each video has buffers of its
+ own. Past it, the videos on one target drawn unturned (`rotate` 0, `sx` and
+@@ -112,7 +114,7 @@ Layer fields for `layer` and `set` (all optional):
+ | `preload` | 0 | 1, visible or not: while any layer on the target has it, the display keeps the target's scene loaded without showing it (`loading`, then `loaded`), so a layer that wants the target later is shown with no load (README.md "Arbitration"). No effect where the display cannot keep a scene loaded unshown (iDrive 8): there the target never reports `loading` or `loaded` |
+ | `contend` | 0 | 1 retries the slot after the stock HMI takes it (2, 5, 10, 20, then every 30 s), and on a target that takes over from the stock HMI (`map`), takes it from the stock content; 0 waits until it is free |
+ | `guide_hold` | 1 | on a target guide holds follow (`map`, iDrive 7): 0 keeps them released while this layer wants the target, so the stock HMI's turn box shows (README.md "Arbitration") |
+-| `yield` | 1 | on a target with yield slots (`hud`; `map`, iDrive 7): 0 keeps the target shown over the stock HMI's pop-ups, and under its assisted driving view, while this layer wants it (README.md "Arbitration") |
++| `yield` | 1 | on a target with yield slots (`hud`; `map` and, in this version, `panel`, iDrive 7): 0 keeps the target shown over the stock HMI's pop-ups and lists, and under its assisted driving view, while this layer wants it (README.md "Arbitration") |
+ | `remember` | 0 | an iDrive 8 dynamic widget remembers its selection in each layout while any visible layer with this option is ready or prewarmed. Static-focus widgets ignore it. |
+ | `others_fps` | 0 | 15-60: bandwidth for this client ([below](#bandwidth-for-a-layer)); 1-14 count as 15; 0: no request. Send it only to a service whose hello has `others_fps` 1 (an older one ignores it) |
+ | `hosted` | empty | a producer's layer placed by a host of its target: that target's name (at most 32 characters), so a host from layers stacks it by its own layers (a video, and an image where the host has a place for a turn card; [below](#hosting-from-layers)); `""` clears it. A service whose hello has no `host_layers` 1 ignores it |
+@@ -225,7 +227,7 @@ full size in upload.
+   draws them.
+ - **Live video:** a video layer.
+ 
+-The trade-off is two limits all clients share: the service's 16 MB of pixel
++The trade-off is two limits all clients share: the service's 24 MB of pixel
+ memory (image layers and uncompressed assets count twice their size,
+ compressed assets once, a video layer about four times its 4:2:0 frame; mesh
+ geometry counts too) and the upload cap (5500 KB/s as shipped, lower while
+@@ -697,7 +699,7 @@ it never reads a picture not drawn yet.
+   layers sample: the picture turned so that its first row is its top, as
+   an asset's), and once more with `depth`, count in the
+   service's pixel memory. A client's canvases together take at most half
+-  of it (8,192 KB of the usual 16 MB): its canvases alone cannot fill it,
++  of it (12,288 KB of the usual 24 MB): its canvases alone cannot fill it,
+   though its canvases, assets and layers together still can. A canvas
+   the display draws every frame costs its GPU while something shown samples
+   it: a still picture takes `once`.
+@@ -915,6 +917,31 @@ videos only, and not for videos the target draws through one composite.
+ Send them only to a service whose hello has `host_edge` 1 (an older one
+ ignores them, and draws no edge).
+ 
++### The host's mask
++
++(cockpit-leger's version of the service, 2026-12-23; the shape is Cockpit+'s,
++by Hyperionism.) A host into the 1920x720 panel of iDrive 7 may have the
++hosted picture drawn inside BMW's dials only: `mask_mode` 1 (0 by default),
++and it fades out before their scales over `mask_feather` px (0 to 160, 52 by
++default, drawn as 28 to 160; wider where the picture is bright). The shape is
++fixed in the panel, whatever the host's rect. Every video another client
++draws inside the rect is drawn so; the rest of what it draws there (its turn
++card) and the host's own layers are not.
++
++```
++{"op":"host","into":"panel","target":"map","x":144,"y":76,"w":1632,"h":540,
++ "layout":"my_app/dials","mask_mode":1,"mask_feather":52}
++```
++
++A host has a mask or an edge, not both (`mask_mode or an edge, not both`).
++Where the display does not take the mask's shaders the host is refused
++(`mask_mode is not available on this display`): the map stays where it was,
++and the dials are never covered. A service whose hello has no `host_mask` 1
++ignores the fields and draws the whole rect, so do not host over the dials
++with one. A 1632x540 picture with `map_updates` 1 is sent with the block
++dictionary a 1088x480 one has, and its blocks wholly outside the shape as one
++and the same block.
++
+ ### The host's layout
+ 
+ A host may name the picture it wants of the hosted producer in its rect:
+@@ -1201,7 +1228,7 @@ Every JSON message has `ev`.
+ 
+ | ev | Fields | When |
+ |---|---|---|
+-| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `host_layout` (1: takes a host's `layout` and carries it in the `host` event, [The host's layout](#the-hosts-layout); absent from older services), `host_card` (1: takes a `host`'s `card_*` and carries them in the `host` event, [The host's turn card](#the-hosts-turn-card); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
++| `hello` | `proto`, `backend` (`id7`, or `id8` on iDrive 8), `targets` (`map:1088x480,panel:1920x720,hud:800x480`, `hud:480x240` once the service has found the F Series HUD: then a client with anything on `hud` is closed and connects again, so lay out from each hello's sizes, README.md "Targets"; on iDrive 8 `map:874x749,hud:353x203,guide:702x213,widget:2240x896,popup:2240x896`, then any a drop-in adds, README.md "iDrive 8"), `repeat` (1: takes `repeat`), `always_packed` (1: takes a video layer's `always_packed`; absent from older services), `host_edge` (1: takes a `host`'s `edge_*`; absent from older services), `host_mask` (1: takes a `host`'s `mask_*`, [The host's mask](#the-hosts-mask); cockpit-leger's version only), `preload` (1: knows a layer's `preload`; absent from older services), `others_fps` (1: knows a layer's `others_fps`; absent from older services), `render_state` (1: takes the [render state](#render-state) fields), `samplers` (1: takes the [mipmaps and samplers](#mipmaps-and-samplers) fields), `host_layers` (1: takes `host` with `into`, `unhost` and a layer's `hosted`; absent from older services), `host_hide` (1: takes a host's `hide`, [Hosting from layers](#hosting-from-layers); absent from older services), `host_layout` (1: takes a host's `layout` and carries it in the `host` event, [The host's layout](#the-hosts-layout); absent from older services), `host_card` (1: takes a `host`'s `card_*` and carries them in the `host` event, [The host's turn card](#the-hosts-turn-card); absent from older services), `fresh_ms` (1: takes a video layer's `fresh_ms`; absent from older services), `canvas` (1: takes [canvases](#canvases) and the stencil fields), `curves` (1: takes the eased `interp`s, [above](#animations)), `nodes` (1: takes [pivots and parents](#part-hierarchies)), `draw` (1: takes [draw modes](#draw-modes-and-instances)), `instances` (1: takes instances above 1, [same place](#draw-modes-and-instances)), `cube` (1: takes [cube maps](#cube-maps)), `values` (1: takes [shared values](#shared-values)), `text` (1: takes [fonts and text layers](#text); 0 where the renderer refused their shaders; absent from older services), `shm_frames` (1: takes [shared frames](#shared-frames); absent from older services and off Linux), `scene_anim` (1: takes the [edit lines](#scene-edits) `--play` and `--skip`, the display able to play a file's animation sequences; 0 where it cannot; absent from older services), `over_order` (1: takes a `scene`'s `over_order`; absent from older services), `cutout` (1: takes [cut-outs](#cut-outs); 0 where the display can't cut layers (iDrive 8); absent from older services, which answer `unknown op`) | after the client's hello |
+ | `layer` | `ref`, `state`, `reason` | the layer's state changed |
+ | `target` | `target`, `state`, `holder`, `reason`, `retry_in_ms`, `rendering`, `guide_disabled`, `disabled` | a target's state changed |
+ | `budget` | `cap_kb_per_s`, `max_kb_per_s`, `floor_kb_per_s`, `reason` | the upload cap changed |
+diff --git a/native/cluster-render/cluster-render.conf b/native/cluster-render/cluster-render.conf
+index 4b85acc..bc5e807 100644
+--- a/native/cluster-render/cluster-render.conf
++++ b/native/cluster-render/cluster-render.conf
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ # Copyright (C) 2026 Robert Nisipeanu
++# Modified 2026-12-23 by yahyaMIf for cockpit-leger: panel_yield_slots.
+ 
+ # cluster-render settings. Values shown are the built-in defaults; any key can
+ # also be given on the command line as -s key=value. The unit's own settings
+@@ -125,6 +126,14 @@ panel_fallback_scene_id = 0x01000400
+ panel_size = 1920x720
+ panel_linger_ms = 3000
+ panel_take_over_stock = 0
++# cockpit-leger, 2026-12-23: 0x202 is the stock HMI's list on the cluster
++# (phone, media), opened with the steering wheel's buttons; 0x111 its
++# assisted driving view (map_yield_slots, above). A map that fills the dials
++# would lie over them: the panel steps aside while either shows and comes
++# back panel_yield_ms after. A layer on the panel with yield 0 keeps it
++# shown. Empty (cluster-render's own default): the panel stays shown.
++panel_yield_slots = 0x111,0x202
++panel_yield_ms = 1500
+ # The HUD (VERIFIED on the car with the Waze map on a G80 and a G05; its
+ # 800x480 size is a guess), README.md "The HUD": only slot 0x323 (or 0x373,
+ # below) with scene 0x01000400, and never taking a slot from the stock HMI
+diff --git a/native/cluster-render/component.json b/native/cluster-render/component.json
+index 8140c42..49950c8 100644
+--- a/native/cluster-render/component.json
++++ b/native/cluster-render/component.json
+@@ -1,10 +1,10 @@
+ {
+   "id": "cluster-render",
+   "kind": "tool",
+-  "version": "0.11.0",
++  "version": "3.11.0",
+   "title": "Cluster renderer",
+-  "description": "Draws every app's layers on the instrument cluster and the HUD, sharing the display slots and one upload budget",
+-  "mguHmi": ["ID7", "ID8"],
++  "description": "Modified version (2026-12-23, by yahyaMIf, for cockpit-leger) of robertnisipeanu's cluster-render 0.11.0: draws every app's layers on the instrument cluster and the HUD, and a phone map inside the dials. The dials' shape comes from ID7 Cockpit+ by Hyperionism (国境线), https://github.com/Hyperionism/idrive7-cockpit-plus",
++  "mguHmi": ["ID7"],
+   "requires": { "mgu-deploy": "0.4.0" },
+   "uninstallable": true,
+   "build": ["make", "target"],
+diff --git a/native/cluster-render/js/cluster_render_client.js b/native/cluster-render/js/cluster_render_client.js
+index 90d34db..0423410 100644
+--- a/native/cluster-render/js/cluster_render_client.js
++++ b/native/cluster-render/js/cluster_render_client.js
+@@ -1,5 +1,7 @@
+ // SPDX-License-Identifier: MPL-2.0
+ // Copyright (C) 2026 Robert Nisipeanu
++// Modified 2026-12-23 by yahyaMIf for cockpit-leger: host()'s mask_mode and
++// mask_feather (the hosted picture drawn inside BMW's dials).
+ /**
+  * Node 8 client for the cluster render service (../PROTOCOL.md): an app's
+  * layers on the instrument cluster and the HUD. Copy this file into an app's
+@@ -335,6 +337,7 @@ class ClusterRender extends EventEmitter {
+             this.backend = ev.backend;
+             this.targets = ev.targets;
+             this.hostEdge = ev.host_edge === 1;   /* takes a host's edge_* */
++            this.hostMask = ev.host_mask === 1;   /* takes a host's mask_* (cockpit-leger) */
+             this.preload = ev.preload === 1;      /* knows a layer's preload */
+             this.othersFps = ev.others_fps === 1;   /* knows a layer's others_fps */
+             this.renderState = ev.render_state === 1;   /* takes blend factors, depth_func, color_mask */
+@@ -722,7 +725,11 @@ class ClusterRender extends EventEmitter {
+      * card_bottom (the place for the hosted producer's turn card in the
+      * scene's target: its centre, the upper edge at the top, its largest
+      * width and, optional, the lower edge at the bottom; sent when card_w is
+-     * set; a service whose hello has no host_card 1 ignores them).
++     * set; a service whose hello has no host_card 1 ignores them);
++     * mask_mode 1 (the picture drawn inside BMW's dials only) and
++     * mask_feather (the px it fades out over at their border): only to a
++     * service whose hello has host_mask 1 (this.hostMask), another ignores
++     * them and draws the whole rect over the dials.
+      * Kept by target and sent again after a reconnect, until the service
+      * refuses it or the scene is replaced; false, nothing sent, for a scene
+      * without layers or a host of its own target.
+@@ -801,6 +808,11 @@ class ClusterRender extends EventEmitter {
+         }
+         if (opts.edge_top || opts.edge_bottom)
+             ['edge_top', 'edge_bottom', 'edge_fade', 'edge_dim', 'edge_blur'].forEach((k) => { m[k] = opts[k] || 0; });
++        /* the picture inside the dials only: to a service whose hello has host_mask 1 */
++        if (opts.mask_mode) {
++            m.mask_mode = opts.mask_mode;
++            if (opts.mask_feather) m.mask_feather = opts.mask_feather;
++        }
+         if (opts.card_w) {
+             ['card_x', 'card_top', 'card_w'].forEach((k) => { m[k] = opts[k] || 0; });
+             if (opts.card_bottom) m.card_bottom = opts.card_bottom;
+diff --git a/native/cluster-render/js/test/client_test.js b/native/cluster-render/js/test/client_test.js
+index 54811f4..85e529d 100644
+--- a/native/cluster-render/js/test/client_test.js
++++ b/native/cluster-render/js/test/client_test.js
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-3.0-or-later
+ // Copyright (C) 2026 Robert Nisipeanu
++// Modified 2026-12-23 by yahyaMIf for cockpit-leger: a host's mask.
+ /* The Node client (../cluster_render_client.js) against the service on the
+  * host with fake display backends (test/host_service.cpp): hello; a video
+  * layer stalled until its first frame, then shown; an image overlay of a
+@@ -394,6 +395,21 @@ async function main() {
+         et.refused.some((r) => r.indexOf('host: the turn card\'s place must lie within') === 0), 2000) && await place('-'));
+     hostAt({});
+     await place(',,,');
++    /* The host's mask (cockpit-leger's service): the picture inside the dials, sent with its width, refused with an edge. */
++    hostAt({ mask_mode: 1, mask_feather: 60, card_x: 980, card_top: 176, card_w: 270 });
++    const inside = thm.layerHosts.get('map').msg;
++    ok('layer host: inside the dials: the hello says the service takes it, kept with the host, sent, hosted',
++        thm.hostMask === true && inside.mask_mode === 1 && inside.mask_feather === 60 &&
++        sentByThm[sentByThm.length - 1] === inside && await place('980,176,270,') &&
++        hosted[hosted.length - 1] === 'map:panel:1:560');
++    hostAt({ mask_mode: 1 });
++    ok('layer host: no width named: none sent', !('mask_feather' in thm.layerHosts.get('map').msg) && await place(',,,'));
++    hostAt({ mask_mode: 1, edge_top: 30 });
++    ok('layer host: a mask and an edge: refused, the host ended', await until(() => !thm.layerHosts.has('map') &&
++        et.refused.some((r) => r.indexOf('host: mask_mode or an edge, not both') === 0), 2000) && await place('-'));
++    hostAt({ mask_feather: 60 });
++    ok('layer host: no mask: nothing of it sent', !('mask_mode' in thm.layerHosts.get('map').msg) &&
++        !('mask_feather' in thm.layerHosts.get('map').msg) && await place(',,,'));
+     /* An older service (its hello without host_layers): kept, nothing sent. */
+     const n = sentByThm.length;
+     thm._event({ ev: 'hello', proto: 1, backend: 'id7', targets: 'map:1088x480,panel:1920x720' });
+diff --git a/native/cluster-render/src/compositor.cpp b/native/cluster-render/src/compositor.cpp
+index 028daa7..3bfd8ac 100644
+--- a/native/cluster-render/src/compositor.cpp
++++ b/native/cluster-render/src/compositor.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: the large map and the
++ * dials (dial_map.h). */
+ #include "compositor.h"
+ 
+ #include <time.h>
+@@ -136,6 +138,10 @@ Compositor::~Compositor()
+     if (sdf_fx_) gpu_->drop_effect(sdf_fx_);
+     for (int fx : edge_fx_)
+         if (fx) gpu_->drop_effect(fx);
++    for (int fx : wide_fx_)
++        if (fx) gpu_->drop_effect(fx);
++    for (int fx : dial_fx_)
++        if (fx) gpu_->drop_effect(fx);
+     if (cut_fx_) gpu_->drop_effect(cut_fx_);
+ }
+ 
+@@ -187,6 +193,49 @@ bool Compositor::edge_effects()
+     return edge_fx_[0] != 0;
+ }
+ 
++/* Compiled at the first large map that comes; refused, its packed blocks
++ * are sent as they are. */
++bool Compositor::wide_effects()
++{
++    if (!wide_tried_) {
++        wide_tried_ = true;
++        std::string why;
++        wide_fx_[0] = gpu_->effect(kQuadVertexShader,
++                                   sized_map_shader(crk::map_block_shader(), kDialMapW, kDialMapH).c_str(), &why);
++        if (wide_fx_[0])
++            wide_fx_[1] = gpu_->effect(kQuadVertexShader,
++                                       sized_map_shader(edge_block_shader(true), kDialMapW, kDialMapH).c_str(), &why);
++        if (!wide_fx_[1])
++            log_warn("large map dictionary unavailable: %s", why.c_str());
++    }
++    return wide_fx_[0] && wide_fx_[1];
++}
++
++/* Compiled at the first host that asks for the dials. */
++bool Compositor::dial_effects()
++{
++    if (!dial_tried_) {
++        dial_tried_ = true;
++        const std::string indexed = crk::map_block_shader();
++        const std::string texts[4] = {dial_masked(crk::kAtlasFragmentShader), dial_masked(crk::kBlockFragmentShader),
++                                      dial_masked(indexed),
++                                      dial_masked(sized_map_shader(indexed, kDialMapW, kDialMapH))};
++        std::string why = "a shader's text is not laid out as expected";
++        for (int i = 0; i < 4; i++) {
++            dial_fx_[i] = texts[i].empty() ? 0 : gpu_->effect(kQuadVertexShader, texts[i].c_str(), &why);
++            if (dial_fx_[i])
++                continue;
++            log_warn("compositor: no map inside the dials: %s", why.c_str());
++            for (int &fx : dial_fx_) {
++                if (fx) gpu_->drop_effect(fx);
++                fx = 0;
++            }
++            break;
++        }
++    }
++    return dial_fx_[3] != 0;
++}
++
+ uint32_t Compositor::admit(uint64_t owner, int target, int64_t pixel_bytes, std::string *err)
+ {
+     if (target < 0 || target >= (int)targets_.size()) {
+@@ -554,14 +603,15 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
+     const bool pan = vp.pan_blocks && vp.h % 4 == 0;
+     const bool packed_only = pan && vp.always_packed;
+     const size_t atlas = (size_t)vp.w * crk::atlas_height(vp.h);
+-    const bool map = vp.map_updates && pan && !packed_only && vp.w == 1088 && vp.h == 480;
++    const bool map = vp.map_updates && pan && !packed_only && MapUpload::fits(vp.w, vp.h);
++    const bool wide = map && vp.w == kDialMapW;
+     const size_t bytes = atlas * (packed_only ? 3 : 4) + (pan ? crk::block_bytes(vp.w, vp.h) : 0) +
+-                         (map ? 3 * MapUpload::kBytes + 2 * MapUpload::kTable : 0);
++                         (map ? MapUpload::memory(vp.w, vp.h) : 0);
+     const uint32_t id = admit(owner, target, (int64_t)bytes + (int64_t)composites - (int64_t)now_composites, err);
+     if (!id)
+         return 0;
+     Entry &e = layers_[id];
+-    if (map && !map_tried_) {
++    if (map && !wide && !map_tried_) {
+         map_tried_ = true;
+         std::string why;
+         map_fx_ = gpu_->effect(kQuadVertexShader, crk::map_block_shader().c_str(), &why);
+@@ -570,9 +620,9 @@ uint32_t Compositor::add_video(uint64_t owner, int target, const LayerParams &lp
+         if (!edge_fx_[2])
+             log_warn("map dictionary unavailable: %s", why.c_str());
+     }
+-    const bool indexed = map && map_fx_ && edge_fx_[2];
+-    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_, indexed ? map_fx_ : block_fx_,
+-                                   vp, now_ms, indexed);
++    const bool indexed = wide ? wide_effects() : map && map_fx_ && edge_fx_[2];
++    VideoLayer *v = new VideoLayer(id, target, ++seq_, pacer_for(target), atlas_fx_,
++                                   !indexed ? block_fx_ : wide ? wide_fx_[0] : map_fx_, vp, now_ms, indexed);
+     v->time_steps(&stage_times_);
+     e.layer.reset(v);
+     e.layer->params = lp;
+@@ -1993,6 +2043,8 @@ std::string Compositor::scene_text(uint32_t id) const
+                           edge_tried_ && !edge_fx_[0] ? ", not drawn here" : "");
+             text += b;
+         }
++        if (h.edge.dials)
++            text += ", inside the dials (feather " + std::to_string(h.edge.feather) + ")";
+     }
+     return text;
+ }
+@@ -2430,13 +2482,18 @@ void Compositor::arrange(int64_t now_ms)
+             }
+             if (e.layer->layer_kind() == LayerKind::Video) {
+                 VideoEdge ed = edge_for((int)ti, e);
+-                if (ed.on() && !edge_effects())
++                if ((ed.on() && !edge_effects()) || (ed.dials && !dial_effects()))
+                     ed = VideoEdge();
+                 auto *video = static_cast<VideoLayer *>(e.layer.get());
+-                if (video->set_edge(ed, edge_fx_[0], edge_fx_[video->dictionary() ? 2 : 1])) {
++                const bool wide = video->video().w == kDialMapW;
++                if (video->set_edge(ed, edge_fx_[0],
++                                    !video->dictionary() ? edge_fx_[1] : wide ? wide_fx_[1] : edge_fx_[2], dial_fx_[0],
++                                    dial_fx_[!video->dictionary() ? 1 : wide ? 3 : 2])) {
+                     t.dirty = true;
+                     mark(e, t.arr.order[pos], t);
+                 }
++                if (video->edge_refused())
++                    mark_arrangement_dirty();   /* tried again at the next tick */
+             }
+         }
+         if (t.composite && t.composite->arranged())
+@@ -2514,14 +2571,14 @@ VideoEdge Compositor::edge_for(int ti, const Entry &e) const
+             continue;
+         for (const auto &hk : s.hosts) {
+             const Host &h = hk.second;
+-            if (!h.shown || !h.edge.on() || x0 < h.rect.x || y0 < h.rect.y || x1 > (int64_t)h.rect.x + h.rect.w ||
++            if (!h.shown || !h.edge.any() || x0 < h.rect.x || y0 < h.rect.y || x1 > (int64_t)h.rect.x + h.rect.w ||
+                 y1 > (int64_t)h.rect.y + h.rect.h)
+                 continue;
+             return clamped(h.edge);
+         }
+     }
+     const LayerHost *lh = layer_hosts_.empty() ? nullptr : layer_host_of(ti, e);
+-    return lh && lh->host.edge.on() ? clamped(lh->host.edge) : VideoEdge();
++    return lh && lh->host.edge.any() ? clamped(lh->host.edge) : VideoEdge();
+ }
+ 
+ void Compositor::fade(int ti, Target &t, int64_t now_ms)
+diff --git a/native/cluster-render/src/compositor.h b/native/cluster-render/src/compositor.h
+index d8c1516..8dba30d 100644
+--- a/native/cluster-render/src/compositor.h
++++ b/native/cluster-render/src/compositor.h
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: the large map and the
++ * dials (dial_map.h). */
+ /* The compositor: every client's layers in their targets' scenes.
+  *
+  * Each tick, arrange() orders each target's layers (stack.h), shows the
+@@ -496,6 +498,9 @@ public:
+         int target = 0, into = 0;   /* the hosted target, and the content's */
+         Host host;
+     };
++    /* Whether a hosted video can be drawn inside the dials (Host::edge's
++     * dials): their effects, compiled at the first call. */
++    bool dial_effects();
+     /* What the contents host, only while each is its target's published
+      * scene with its layers graph: a producer moving into it can be drawn;
+      * and the live hosts from layers. */
+@@ -978,6 +983,10 @@ private:
+     int64_t (*clock_us_)() = nullptr;
+     int map_fx_ = 0;
+     bool map_tried_ = false;
++    /* As map_fx_ and edge_fx_[2], for the large map's banks (dial_map.h). */
++    int wide_fx_[2] = {};
++    bool wide_tried_ = false;
++    bool wide_effects();
+     int atlas_fx_ = 0, block_fx_ = 0, image_fx_ = 0;
+     int text_fx_ = 0;   /* the text layers' (text_layer.h); 0: none */
+     bool text_tried_ = false;
+@@ -990,6 +999,10 @@ private:
+     bool edge_effects();
+     /* The edge of the host whose rect holds e's video on target ti, or none. */
+     VideoEdge edge_for(int ti, const Entry &e) const;
++    /* The dials' (dial_map.h): atlas, direct blocks, indexed blocks of a
++     * 1088x480 picture and of the large map's; all of them or none. */
++    int dial_fx_[4] = {};
++    bool dial_tried_ = false;
+     int cut_fx_ = 0;   /* the cut-outs' quads (cutout()), compiled at the first */
+     /* The target's cut-outs to its scene; false where it refused them. */
+     bool apply_cuts(Target &t);
+diff --git a/native/cluster-render/src/dial_map.cpp b/native/cluster-render/src/dial_map.cpp
+new file mode 100644
+index 0000000..b1dfa60
+--- /dev/null
++++ b/native/cluster-render/src/dial_map.cpp
+@@ -0,0 +1,212 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * Copyright (C) 2026 Hyperionism (国境线), ID7 Cockpit+: the opening's shape
++ *   and its fade (https://github.com/Hyperionism/idrive7-cockpit-plus)
++ * Copyright (C) 2026 Robert Nisipeanu: the shaders this file extends
++ *   (idrive-apps, MPL-2.0)
++ * Written 2026-12-23 by yahyaMIf for cockpit-leger, a modified version of
++ * cluster-render 0.11.0; neither author above made or checked this file. */
++#include "dial_map.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++
++#include "block_pack.h"
++
++namespace crs {
++
++namespace {
++
++/* dial_past(p): how far p is past the opening's sides, top and bottom, in
++ * px (negative: inside; -1000: far enough inside for every fade, drawn
++ * whole). dial_alpha: the fade, each distance as a part of its width, joined
++ * smoothly at the corners. */
++const char *const kDialFunctions = R"(uniform vec4 u_dial;
++uniform float u_feather;
++vec3 dial_past(vec2 p) {
++    float ax = abs(p.x - 960.0);
++    if (ax < 620.0 - u_feather * 1.4 && p.y > 112.0 + u_feather * 1.2 && p.y < 598.0 - u_feather) return vec3(-1000.0);
++    float half_w;
++    float slant;
++    if (p.y <= 360.0) {
++        float a = clamp((360.0 - p.y) * (1.0 / 237.0), 0.0, 1.4);
++        half_w = 808.0 + a * (-42.11 + a * (-230.84 + a * (172.68 - 157.64 * a)));
++        slant = clamp(0.9935 + a * (-0.4654 - 0.1617 * a), 0.25, 1.0);
++    } else {
++        float b = clamp((p.y - 360.0) * (1.0 / 239.0), 0.0, 1.4);
++        half_w = 808.0 + b * (-30.44 + b * (-144.06 + 18.44 * b));
++        slant = clamp(1.0045 + b * (-0.3488 + 0.0061 * b), 0.60, 1.0);
++    }
++    float t = ax * (1.0 / 560.0);
++    float top = min(t, 1.4);
++    float bottom = min(t, 1.0);
++    return vec3((ax - half_w) * slant, 86.0 + 26.0 * top * top - p.y, p.y - 606.0 + 8.0 * bottom * bottom);
++}
++float dial_max(float a, float b) {
++    float h = clamp(0.5 + (a - b) * (0.5 / 0.45), 0.0, 1.0);
++    return mix(b, a, h) + 0.45 * h * (1.0 - h);
++}
++float dial_alpha(vec3 past, vec3 c) {
++    if (past.x < -900.0) return 1.0;
++    float day = smoothstep(0.60, 0.90, dot(c, vec3(0.299, 0.587, 0.114)));
++    float side = u_feather * (1.0 + 0.35 * day);
++    float top = clamp(u_feather * (0.85 + 0.25 * day), 24.0, 92.0);
++    float bottom = clamp(u_feather * 0.85, 28.0, 64.0);
++    float n = dial_max(dial_max(past.x / side, past.y / top), past.z / bottom);
++    float a = 1.0 - smoothstep(-1.0, 0.0, n);
++    return a * (1.0 - 0.35 * day * (1.0 - a));
++}
++)";
++
++const char *const kMain = "void main() {\n";
++/* Outside, nothing is drawn whatever the colour: not read at all. */
++const char *const kDialMain = R"(void main() {
++    vec3 dial = dial_past(u_dial.xy + v_uv * u_dial.zw);
++    if (max(dial.x, max(dial.y, dial.z)) >= 0.0) discard;
++)";
++const char *const kColour = "    gl_FragColor = vec4(", *const kOpacity = ", u_opacity);\n}";
++
++/* The one place of what in text; npos when there is none or more. */
++size_t only(const std::string &text, const std::string &what)
++{
++    const size_t at = text.find(what);
++    return at == std::string::npos || text.find(what, at + 1) != std::string::npos ? std::string::npos : at;
++}
++
++float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
++
++float smooth(float lo, float hi, float v)
++{
++    const float t = clampf((v - lo) / (hi - lo), 0.0f, 1.0f);
++    return t * t * (3.0f - 2.0f * t);
++}
++
++struct Past {
++    float side, top, bottom;
++};
++
++/* dial_past() without its short cut for the middle. */
++Past dial_past(float x, float y)
++{
++    const float ax = std::fabs(x - 960.0f);
++    float half_w, slant;
++    if (y <= 360.0f) {
++        const float a = clampf((360.0f - y) / 237.0f, 0.0f, 1.4f);
++        half_w = 808.0f + a * (-42.11f + a * (-230.84f + a * (172.68f - 157.64f * a)));
++        slant = clampf(0.9935f + a * (-0.4654f - 0.1617f * a), 0.25f, 1.0f);
++    } else {
++        const float b = clampf((y - 360.0f) / 239.0f, 0.0f, 1.4f);
++        half_w = 808.0f + b * (-30.44f + b * (-144.06f + 18.44f * b));
++        slant = clampf(1.0045f + b * (-0.3488f + 0.0061f * b), 0.60f, 1.0f);
++    }
++    const float t = ax / 560.0f, top = std::min(t, 1.4f), bottom = std::min(t, 1.0f);
++    return {(ax - half_w) * slant, 86.0f + 26.0f * top * top - y, y - 606.0f + 8.0f * bottom * bottom};
++}
++
++float dial_max(float a, float b)
++{
++    const float h = clampf(0.5f + (a - b) * (0.5f / 0.45f), 0.0f, 1.0f);
++    return b + (a - b) * h + 0.45f * h * (1.0f - h);
++}
++
++bool outside(float x, float y)
++{
++    const Past p = dial_past(x, y);
++    return p.side >= 0.0f || p.top >= 0.0f || p.bottom >= 0.0f;
++}
++
++}  // namespace
++
++float dial_feather(uint32_t feather)
++{
++    return clampf(feather > 1 ? (float)feather : (float)kDialFeather, 28.0f, 160.0f);
++}
++
++std::string dial_masked(const std::string &official)
++{
++    const size_t start = only(official, kMain), colour = only(official, kColour);
++    if (start == std::string::npos || colour == std::string::npos || colour < start)
++        return std::string();
++    const size_t from = colour + std::string(kColour).size();
++    const std::string opacity = kOpacity;
++    /* the colour runs up to the end of the text */
++    if (official.size() < from + opacity.size() ||
++        official.compare(official.size() - opacity.size(), opacity.size(), opacity) != 0)
++        return std::string();
++    const std::string rgb = official.substr(from, official.size() - opacity.size() - from);
++    const size_t body = start + std::string(kMain).size();
++    return official.substr(0, start) + kDialFunctions + kDialMain + official.substr(body, colour - body) +
++           "    vec3 dial_c = " + rgb + ";\n    gl_FragColor = vec4(dial_c, u_opacity * dial_alpha(dial, dial_c));\n}";
++}
++
++std::string sized_map_shader(const std::string &official, uint32_t w, uint32_t h)
++{
++    const std::string lookup = crk::kMapLookup;
++    const size_t at = only(official, lookup);
++    if (at == std::string::npos)
++        return std::string();
++    /* map_block() with this size's numbers (the official text at 1088x480):
++     * four rows of blocks to a row of indices, two indices a texel, then the
++     * dictionary, a block two texels. */
++    const uint32_t across = w / 4, rows = h / 4;
++    char text[640];
++    std::snprintf(text, sizeof text, R"(
++uniform float u_indexed;
++vec2 map_block(vec2 blk) {
++    if (u_indexed < 0.5) return blk;
++    float x = mod(blk.y, 4.0) * %u.0 + floor(blk.x * 0.5);
++    vec2 uv = (vec2(x, floor(blk.y * 0.25)) + 0.5) / vec2(%u.0, %u.0);
++    vec4 ids = texture2D(u_image, uv);
++    vec2 id = mod(blk.x, 2.0) < 0.5 ? ids.rg : ids.ba;
++    float ix = byte_of(id.x) + 256.0 * byte_of(id.y);
++    float row = floor((ix + 0.5) / %u.0);
++    return vec2(ix - row * %u.0, %u.0 + row);
++}
++)", across / 2, across * 2, rows, across, across, (rows + 3) / 4);
++    return official.substr(0, at) + text + official.substr(at + lookup.size());
++}
++
++float dial_alpha(float x, float y, float feather, const float rgb[3])
++{
++    const Past p = dial_past(x, y);
++    if (p.side >= 0.0f || p.top >= 0.0f || p.bottom >= 0.0f)
++        return 0.0f;
++    if (std::fabs(x - 960.0f) < 620.0f - feather * 1.4f && y > 112.0f + feather * 1.2f && y < 598.0f - feather)
++        return 1.0f;
++    const float day = smooth(0.60f, 0.90f, rgb[0] * 0.299f + rgb[1] * 0.587f + rgb[2] * 0.114f);
++    const float side = feather * (1.0f + 0.35f * day), top = clampf(feather * (0.85f + 0.25f * day), 24.0f, 92.0f),
++                bottom = clampf(feather * 0.85f, 28.0f, 64.0f);
++    const float n = dial_max(dial_max(p.side / side, p.top / top), p.bottom / bottom);
++    const float a = 1.0f - smooth(-1.0f, 0.0f, n);
++    return a * (1.0f - 0.35f * day * (1.0f - a));
++}
++
++uint32_t dial_hidden_blocks(const Rect &r, uint32_t w, uint32_t h, std::vector<uint8_t> *hidden)
++{
++    const uint32_t bw = w / 4, bh = h / 4;
++    hidden->assign((size_t)bw * bh, 0);
++    /* The corners of the grid once each, then the blocks with all four
++     * outside: the border is so nearly straight along a block's side that
++     * nothing of it is then drawn (the picture only shows from some px
++     * inside). */
++    std::vector<uint8_t> above(bw + 1), below(bw + 1);
++    auto line = [&](uint32_t by, std::vector<uint8_t> *out) {
++        const float y = (float)r.y + (float)r.h * (float)(by * 4) / (float)h;
++        for (uint32_t bx = 0; bx <= bw; bx++)
++            (*out)[bx] = outside((float)r.x + (float)r.w * (float)(bx * 4) / (float)w, y);
++    };
++    uint32_t n = 0;
++    line(0, &above);
++    for (uint32_t by = 0; by < bh; by++) {
++        line(by + 1, &below);
++        for (uint32_t bx = 0; bx < bw; bx++)
++            if (above[bx] && above[bx + 1] && below[bx] && below[bx + 1]) {
++                (*hidden)[(size_t)by * bw + bx] = 1;
++                n++;
++            }
++        above.swap(below);
++    }
++    return n;
++}
++
++}  // namespace crs
+diff --git a/native/cluster-render/src/dial_map.h b/native/cluster-render/src/dial_map.h
+new file mode 100644
+index 0000000..15a7dad
+--- /dev/null
++++ b/native/cluster-render/src/dial_map.h
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: GPL-3.0-only
++ * Copyright (C) 2026 Hyperionism (国境线), ID7 Cockpit+: the opening's shape
++ *   and its fade (https://github.com/Hyperionism/idrive7-cockpit-plus)
++ * Copyright (C) 2026 Robert Nisipeanu: the shaders this file extends
++ *   (idrive-apps, MPL-2.0)
++ * Written 2026-12-23 by yahyaMIf for cockpit-leger, a modified version of
++ * cluster-render 0.11.0; neither author above made or checked this file. */
++/* A map drawn large inside BMW's dials (iDrive 7, the 1920x720 panel).
++ *
++ * The opening: what lies between the two dials, as Cockpit+ traced it. A
++ * hosted video with the mask (PROTOCOL.md "host", mask_mode) is drawn only
++ * inside it and fades out towards its border over about feather px, more
++ * where the picture is bright (a day map), so that the scales of the dials
++ * stay readable. Its video shaders are the service's own with that opacity
++ * put in: the official texts are not changed, and a video without the mask
++ * is drawn by them exactly as before.
++ *
++ * The packed blocks (block_pack.h) that lie wholly outside the opening are
++ * never seen, so the large map's are sent as one and the same block, which
++ * costs nothing (map_upload.h): about 15 % of a 1632x540 picture. */
++#ifndef CRS_DIAL_MAP_H
++#define CRS_DIAL_MAP_H
++
++#include <stdint.h>
++
++#include <string>
++#include <vector>
++
++#include "layer.h"
++
++namespace crs {
++
++/* The size of the large map's picture, a CarPlay layout of its own
++ * (cluster-map-layouts.json), and of the panel the opening is traced on. */
++constexpr uint32_t kDialMapW = 1632, kDialMapH = 540;
++constexpr uint32_t kDialPanelW = 1920, kDialPanelH = 720;
++constexpr uint32_t kDialFeather = 52;   /* px, when the host names none */
++
++/* The fade's width as drawn: held in 28 to 160 px. */
++float dial_feather(uint32_t feather);
++
++/* official, one of the service's video fragment shaders (yuv_atlas.h,
++ * block_pack.h), drawing only inside the opening: uniforms u_dial, the
++ * quad's x, y, w, h in the panel, and u_feather. Empty when the text is not
++ * laid out as expected. */
++std::string dial_masked(const std::string &official);
++
++/* official, a shader that reads an indexed bank (crk::kMapLookup) of a
++ * 1088x480 picture, for a bank of a w x h one (map_upload.h's sizes). Empty
++ * when the text has no such lookup. */
++std::string sized_map_shader(const std::string &official, uint32_t w, uint32_t h);
++
++/* The shader's opacity on the CPU: how much of colour rgb (0 to 1) is drawn
++ * at (x, y) of the panel, 0 to 1. */
++float dial_alpha(float x, float y, float feather, const float rgb[3]);
++
++/* The 4x4 blocks of a w x h picture drawn in r, row by row: 1 for one
++ * wholly outside the opening, whatever its colours. Returns how many. */
++uint32_t dial_hidden_blocks(const Rect &r, uint32_t w, uint32_t h, std::vector<uint8_t> *hidden);
++
++}  // namespace crs
++
++#endif
+diff --git a/native/cluster-render/src/map_upload.cpp b/native/cluster-render/src/map_upload.cpp
+index d91a64f..9d186b0 100644
+--- a/native/cluster-render/src/map_upload.cpp
++++ b/native/cluster-render/src/map_upload.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: a second picture size,
++ * 1632x540 (dial_map.h). */
+ #include "map_upload.h"
+ 
+ #include <algorithm>
+@@ -104,25 +106,49 @@ void trim_map(UploadPlan *plan, const uint8_t *shown, const uint8_t *frame, uint
+     }
+ }
+ 
++MapUpload::MapUpload(uint32_t w, uint32_t h)
++{
++    const bool wide = fits(w, h) && w != 1088;   /* another size: unused, as the default */
++    units_ = wide ? w / 4 : 272;
++    const uint32_t rows = wide ? h / 4 : 120;
++    indices_ = (rows + 3) / 4 * row();
++    bytes_ = rows * row();
++    table_ = wide ? 2 * kTable : kTable;
++    shift_ = wide ? 47 : 48;
++}
++
++/* An index is two bytes: at most 65,535 blocks. */
++bool MapUpload::fits(uint32_t w, uint32_t h)
++{
++    return (w == 1088 && h == 480) || (w == 1632 && h == 540);
++}
++
++size_t MapUpload::memory(uint32_t w, uint32_t h)
++{
++    const MapUpload m(w, h);
++    return 3 * m.bytes_ + 2 * m.table_;
++}
++
+ size_t MapUpload::encode(const Bytes &blocks, size_t limit)
+ {
+-    dictionary_.resize(kBytes);
+-    lookup_.assign(kTable, 0);
+-    size_t end = kIndices;
+-    for (size_t i = 0; i < kBytes; i += 8) {
++    dictionary_.resize(bytes_);
++    lookup_.assign(table_, 0);
++    const uint32_t mask = (uint32_t)table_ - 1;
++    size_t end = indices_;
++    for (size_t i = 0; i < bytes_; i += 8) {
+         uint64_t key;
+         std::memcpy(&key, &blocks[i], 8);
+-        uint16_t pos = (uint16_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> 48);
++        uint32_t pos = (uint32_t)(((key ^ (key >> 31)) * 11400714819323198485ull) >> shift_);
+         unsigned probes = 0;
+-        while (lookup_[pos] && std::memcmp(&dictionary_[kIndices + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {
++        while (lookup_[pos] && std::memcmp(&dictionary_[indices_ + (lookup_[pos] - 1) * 8], &blocks[i], 8)) {
+             if (++probes == 32)
+                 return 0;
+-            ++pos;
++            pos = (pos + 1) & mask;
+         }
+         if (!lookup_[pos]) {
+             if (end + 8 > limit)
+                 return 0;
+-            lookup_[pos] = (uint16_t)((end - kIndices) / 8 + 1);
++            lookup_[pos] = (uint16_t)((end - indices_) / 8 + 1);
+             std::memcpy(&dictionary_[end], &blocks[i], 8);
+             end += 8;
+         }
+@@ -130,19 +156,21 @@ size_t MapUpload::encode(const Bytes &blocks, size_t limit)
+         dictionary_[i / 4] = (uint8_t)id;
+         dictionary_[i / 4 + 1] = (uint8_t)(id >> 8);
+     }
+-    const size_t padded = (end + kRow - 1) / kRow * kRow;
++    /* a height that is no multiple of 16 leaves the last indices unused */
++    std::fill(dictionary_.begin() + bytes_ / 4, dictionary_.begin() + indices_, 0);
++    const size_t padded = (end + row() - 1) / row() * row();
+     std::fill(dictionary_.begin() + end, dictionary_.begin() + padded, 0);
+     return padded;
+ }
+ 
+ // A partial write addresses 8-byte blocks in the destination bank. An
+ // indexed image can use a shorter prefix than its predecessor.
+-static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes &after, size_t bytes)
++UploadPlan MapUpload::changes(const Bytes &before, const Bytes &after, size_t bytes) const
+ {
+-    const uint32_t rows = (uint32_t)(bytes / MapUpload::kRow);
++    const uint32_t rows = (uint32_t)(bytes / row());
+     if (before.size() >= bytes) {
+         for (unsigned tile : {4u, 8u, 16u, 32u}) {
+-            crk::UploadPlanner planner(272, rows, 8, tile, tile);
++            crk::UploadPlanner planner(units_, rows, 8, tile, tile);
+             UploadPlan delta = planner.plan(before.data(), after.data(), 0, nullptr, nullptr, false);
+             if (delta.rects.size() > kMaxWrites)
+                 continue;
+@@ -157,17 +185,17 @@ static UploadPlan changes(const MapUpload::Bytes &before, const MapUpload::Bytes
+     }
+     UploadPlan p;
+     p.bytes = bytes;
+-    p.rects.push_back({0, 0, 544, rows});
++    p.rects.push_back({0, 0, 2 * units_, rows});
+     return p;
+ }
+ 
+ UploadPlan MapUpload::plan(Bytes &blocks, unsigned bank, bool index)
+ {
+     Bank &dst = banks_[bank];
+-    UploadPlan p = changes(dst.bytes, blocks, kBytes);
++    UploadPlan p = changes(dst.bytes, blocks, bytes_);
+     const size_t cost = p.bytes + kRectCost * p.rects.size();
+-    const size_t limit = std::min(cost - cost / 16, kBytes - kRow);
+-    const size_t n = index && limit > kIndices ? encode(blocks, limit) : 0;
++    const size_t limit = std::min(cost - cost / 16, bytes_ - row());
++    const size_t n = index && limit > indices_ ? encode(blocks, limit) : 0;
+     dst.indexed = n && n <= limit;
+     if (dst.indexed) {
+         p = changes(dst.bytes, dictionary_, n);
+diff --git a/native/cluster-render/src/map_upload.h b/native/cluster-render/src/map_upload.h
+index bc0a2c5..41a0f98 100644
+--- a/native/cluster-render/src/map_upload.h
++++ b/native/cluster-render/src/map_upload.h
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: a second picture size,
++ * 1632x540 (dial_map.h). */
+ #ifndef CRS_MAP_UPLOAD_H
+ #define CRS_MAP_UPLOAD_H
+ 
+@@ -15,12 +17,25 @@ class MapUpload {
+ public:
+     using Bytes = std::vector<uint8_t>;
+     /* An indexed bank has the same physical size and sampling as a direct
+-     * bank. The first 30 rows address the following rows in 8-byte units. */
++     * bank. The first 30 rows address the following rows in 8-byte units.
++     * These are the 1088x480 picture's sizes, the default. */
+     static constexpr size_t kTable = 65536;
+     static constexpr size_t kRow = 544 * 4;
+     static constexpr size_t kIndices = 30 * kRow;
+     static constexpr size_t kBytes = 120 * kRow;
+ 
++    /* For a w x h picture, one fits() takes: a bank holds a row of 4x4
++     * blocks a row, two texels each, and an indexed one two bytes a block,
++     * four rows of blocks to a row, before its dictionary. */
++    explicit MapUpload(uint32_t w = 1088, uint32_t h = 480);
++    static bool fits(uint32_t w, uint32_t h);
++    /* What one for a w x h picture holds at most: both banks, the
++     * dictionary and its lookup. */
++    static size_t memory(uint32_t w, uint32_t h);
++    size_t row() const { return units_ * 8; }         /* a row's bytes */
++    size_t indices() const { return indices_; }       /* where the dictionary starts */
++    size_t bytes() const { return bytes_; }           /* a bank's */
++
+     crk::UploadPlan plan(Bytes &blocks, unsigned bank, bool index);
+     void commit(unsigned bank, bool ok);
+     bool indexed(unsigned bank) const { return banks_[bank].indexed; }
+@@ -32,10 +47,14 @@ private:
+         Bytes bytes;
+         bool indexed = false;
+     };
++    uint32_t units_;            /* blocks a row */
++    size_t indices_, bytes_, table_;
++    unsigned shift_;            /* 64 less the table's bits */
+     Bank banks_[2];
+     Bytes dictionary_;
+     std::vector<uint16_t> lookup_;
+     size_t encode(const Bytes &blocks, size_t limit);
++    crk::UploadPlan changes(const Bytes &before, const Bytes &after, size_t bytes) const;
+ };
+ 
+ }  // namespace crs
+diff --git a/native/cluster-render/src/server.cpp b/native/cluster-render/src/server.cpp
+index b81aaf2..c01d7db 100644
+--- a/native/cluster-render/src/server.cpp
++++ b/native/cluster-render/src/server.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: a hosted video drawn
++ * inside the dials (dial_map.h). */
+ #include "server.h"
+ 
+ #include "curves.h"
+@@ -1327,6 +1329,7 @@ void Server::on_json(Client &c, const std::string &body, int64_t now_ms)
+                                  {"host_hide", "1"},
+                                  {"host_layout", "1"},
+                                  {"host_card", "1"},
++                                 {"host_mask", "1"},
+                                  {"fresh_ms", "1"},
+                                  {"canvas", "1"},
+                                  {"curves", "1"},
+@@ -1956,6 +1959,22 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
+             refuse(err);
+             return;
+         }
++    /* or the hosted picture drawn inside the dials only (PROTOCOL.md
++     * "host", mask_mode); refused where it cannot be, so that the app never
++     * covers the dials with the whole rect */
++    double mask = 0, feather = kDialFeather;
++    if (!num(j, "mask_mode", 0, 1, &mask, &err) || !num(j, "mask_feather", 0, 160, &feather, &err)) {
++        refuse(err);
++        return;
++    }
++    if (mask != 0 && (ev[0] != 0 || ev[1] != 0)) {
++        refuse("mask_mode or an edge, not both");
++        return;
++    }
++    if (mask != 0 && !comp_->dial_effects()) {
++        refuse("mask_mode is not available on this display");
++        return;
++    }
+     /* the place the hosting app gives the producer's turn card (PROTOCOL.md
+      * "The host's turn card") */
+     static const char *const card_keys[] = {"card_x", "card_top", "card_w", "card_bottom"};
+@@ -1988,6 +2007,8 @@ void Server::op_host(Client &c, uint32_t ref, const cr::Json &j)
+     h.edge.fade = (uint32_t)ev[2];
+     h.edge.dim = (uint32_t)ev[3];
+     h.edge.blur = (uint32_t)ev[4];
++    h.edge.dials = mask != 0;
++    h.edge.feather = (uint32_t)feather;
+     h.card.x = (int32_t)cv[0];
+     h.card.top = (int32_t)cv[1];
+     h.card.w = (uint32_t)cv[2];
+@@ -2066,6 +2087,8 @@ std::string Server::layer_host_text(int hosted, uint64_t owner) const
+                       h.edge.bottom, h.edge.fade, h.edge.dim, h.edge.blur);
+         text += b;
+     }
++    if (h.edge.dials)
++        text += ", inside the dials (feather " + std::to_string(h.edge.feather) + ")";
+     if (lh.live)
+         text += "; live";
+     else if (!lh.why.empty())
+diff --git a/native/cluster-render/src/service.cpp b/native/cluster-render/src/service.cpp
+index 1b92c59..37b676b 100644
+--- a/native/cluster-render/src/service.cpp
++++ b/native/cluster-render/src/service.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: room for the large map
++ * (dial_map.h). */
+ #include "service.h"
+ 
+ #include <fcntl.h>
+@@ -28,7 +30,11 @@ Service::Service(Gpu *gpu, Port *port, const ServiceConfig &cfg) : cfg_(cfg), sl
+     GovernorConfig budget = cfg_.budget;
+     if (budget.max_bps)
+         budget.start_bps = memory_->start_kb() * 1024;
+-    comp_.reset(new Compositor(gpu, &slots_, budget, cfg_.upload_burst_ms));
++    /* A large map holds 7 MB where a 1088x480 one holds 4, beside the
++     * cluster's own map and the HUD's: a ceiling, taken only as layers come. */
++    CompositorLimits limits;
++    limits.pixel_bytes = 24u << 20;
++    comp_.reset(new Compositor(gpu, &slots_, budget, cfg_.upload_burst_ms, limits));
+     comp_->set_slow_flush_ms(cfg_.slow_flush_ms);
+     comp_->set_file_tick_ms(1000 / std::max(1, cfg_.fps));
+     comp_->set_fade_ms(cfg_.fade_ms);
+diff --git a/native/cluster-render/src/video_layer.cpp b/native/cluster-render/src/video_layer.cpp
+index fd9847b..a66d0a2 100644
+--- a/native/cluster-render/src/video_layer.cpp
++++ b/native/cluster-render/src/video_layer.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: a hosted video drawn
++ * inside the dials (dial_map.h). */
+ #include "video_layer.h"
+ 
+ #include <algorithm>
+@@ -133,7 +135,8 @@ VideoLayer::VideoLayer(uint32_t id, int target, uint64_t seq, crk::UploadPacer &
+     : Layer(id, target, seq, pacer), p_(p), atlas_effect_(atlas_effect), block_effect_(block_effect),
+       atlas_bytes_((size_t)p.w * crk::atlas_height(p.h)), atlas_h_(crk::atlas_height(p.h)),
+       planner_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, p.dirty_settle_ms),
+-      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary)
++      motion_(p.w, crk::atlas_height(p.h), 1, crk::kTileSize, crk::kTileSize, p.dirty_threshold, 0), dictionary_(dictionary),
++      map_(p.w, p.h)
+ {
+     if (p_.h % 4)
+         p_.pan_blocks = false;
+@@ -310,8 +313,9 @@ void VideoLayer::occluded(const Coverage &cov, const Shown &s)
+ 
+ void VideoLayer::occlude(Coverage *cov, const Shown &s)
+ {
+-    /* Drawn at u_opacity, 0 until its first frame is written. */
+-    if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned)
++    /* Drawn at u_opacity, 0 until its first frame is written; inside the
++     * dials only, it shows what is under it at the border. */
++    if (g_ && s.drawn && opaque_ && s.opacity * s.fade >= 1.0f && !s.turned && !edge_.dials)
+         cov->add(box_of(s.rect));
+ }
+ 
+@@ -454,8 +458,9 @@ bool VideoLayer::ensure_block_resources()
+ bool VideoLayer::make_atlas_quads(Graph *g)
+ {
+     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
+-    atlas_quad_ = g->quad(atlas_effect_, drawn_params().rect);
+-    return atlas_quad_ && g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&
++    atlas_quad_ = g->quad(edge_.dials ? dial_fx_[0] : atlas_effect_, drawn_params().rect);
++    return atlas_quad_ && dial_uniforms(g, atlas_quad_) &&
++           g->turn(atlas_quad_, drawn_params().turn()) && g->texture(atlas_quad_, "u_image", atlas_buf_) &&
+            g->uniform(atlas_quad_, "u_size", size, 2) && g->uniform(atlas_quad_, "u_opacity", &zero, 1) &&
+            g->show(atlas_quad_, false) && g->order(atlas_quad_, order_);
+ }
+@@ -463,8 +468,9 @@ bool VideoLayer::make_atlas_quads(Graph *g)
+ bool VideoLayer::make_block_quads(Graph *g)
+ {
+     const float size[2] = {(float)p_.w, (float)p_.h}, zero = 0.0f;
+-    block_quad_ = g->quad(block_effect_, drawn_params().rect);
+-    return block_quad_ && g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
++    block_quad_ = g->quad(edge_.dials ? dial_fx_[1] : block_effect_, drawn_params().rect);
++    return block_quad_ && dial_uniforms(g, block_quad_) &&
++           g->turn(block_quad_, drawn_params().turn()) && g->texture(block_quad_, "u_image", block_buf_[0]) &&
+            (!dictionary_ || g->uniform(block_quad_, "u_indexed", &zero, 1)) &&
+            g->uniform(block_quad_, "u_size", size, 2) && g->uniform(block_quad_, "u_opacity", &zero, 1) &&
+            g->show(block_quad_, false) && g->order(block_quad_, order_ + 1);
+@@ -477,20 +483,78 @@ void VideoLayer::drop_quads()
+     drop_edge_quads();
+ }
+ 
+-bool VideoLayer::set_edge(const VideoEdge &e, int atlas_effect, int block_effect)
++bool VideoLayer::set_edge(const VideoEdge &e, int atlas_effect, int block_effect, int dial_atlas, int dial_block)
+ {
+-    if (e == edge_ && (!e.on() || (atlas_effect == edge_fx_[0] && block_effect == edge_fx_[1])))
++    const bool same_dials = e.dials == edge_.dials &&
++                            (!e.dials || (dial_atlas == dial_fx_[0] && dial_block == dial_fx_[1])) && !remake_;
++    if (e == edge_ && same_dials && (!e.on() || (atlas_effect == edge_fx_[0] && block_effect == edge_fx_[1])))
+         return false;
+     edge_ = e;
+     edge_fx_[0] = atlas_effect;
+     edge_fx_[1] = block_effect;
++    dial_fx_[0] = e.dials ? dial_atlas : 0;
++    dial_fx_[1] = e.dials ? dial_block : 0;
+     if (g_) {
+         drop_edge_quads();
++        if (!same_dials)
++            remake_quads();
++        else
++            for (int q : {atlas_quad_, block_quad_})
++                if (q)
++                    dial_uniforms(g_, q);   /* another feather */
+         make_edge_quads();
+     }
+     return true;
+ }
+ 
++/* Where the quad's picture lies in the panel, for the opening's shape;
++ * nothing to set without the dials. */
++bool VideoLayer::dial_uniforms(Graph *g, int quad) const
++{
++    if (!edge_.dials)
++        return true;
++    const Rect &r = drawn_params().rect;
++    const float at[4] = {(float)r.x, (float)r.y, (float)r.w, (float)r.h}, feather = dial_feather(edge_.feather);
++    return g->uniform(quad, "u_dial", at, 4) && g->uniform(quad, "u_feather", &feather, 1);
++}
++
++/* The same buffers drawn through other effects: what they hold, which kind
++ * shows and how opaque it is stay as they were. */
++void VideoLayer::remake_quads()
++{
++    for (int *q : {&atlas_quad_, &block_quad_}) {
++        if (*q)
++            g_->drop_quad(*q);
++        *q = 0;
++    }
++    remake_ = (atlas_buf_ && !make_atlas_quads(g_)) || (block_buf_[0] && !make_block_quads(g_)) ||
++              (block_quad_ && !bank_quads(block_buf_[block_bank_]));
++    if (remake_)
++        for (int *q : {&atlas_quad_, &block_quad_}) {
++            if (*q)
++                g_->drop_quad(*q);
++            *q = 0;
++        }
++    show_quads(blocks_shown_);
++    set_opacity();
++}
++
++/* The blocks outside the opening, all made the same: a bank then holds them
++ * as it did, and the dictionary once. */
++void VideoLayer::blank_hidden(std::vector<uint8_t> *blocks)
++{
++    if (!edge_.dials)
++        return;
++    const Rect &r = drawn_params().rect;
++    if (dial_hidden_.empty() || r != dial_at_) {
++        dial_hidden_blocks(r, p_.w, p_.h, &dial_hidden_);
++        dial_at_ = r;
++    }
++    for (size_t i = 0; i < dial_hidden_.size(); i++)
++        if (dial_hidden_[i])
++            std::memset(blocks->data() + i * 8, 0, 8);
++}
++
+ /* Over the picture (its order + 2), each sampling what its kind's quad
+  * does, shown and faded as that is; a kind or side the renderer refuses is
+  * not drawn. */
+@@ -567,6 +631,7 @@ void VideoLayer::detach(bool drop)
+     block_buf_[0] = block_buf_[1] = 0;
+     blocks_shown_ = parked_ = false;
+     drawn_ = false;
++    remake_ = false;   /* the next scene's quads are made for the edge as it is */
+     refine_due_ms_ = -1;
+     staged_ = Staged();
+ }
+@@ -646,6 +711,9 @@ void VideoLayer::place()
+         g_->place(block_quad_, drawn_params().rect);
+         g_->turn(block_quad_, drawn_params().turn());
+     }
++    for (int q : {atlas_quad_, block_quad_})
++        if (q)
++            dial_uniforms(g_, q);
+     if (edge_.on() && drawn_params().rect != edge_at_) {   /* the edge's quads and blur follow the rect */
+         drop_edge_quads();
+         make_edge_quads();
+@@ -1020,12 +1088,13 @@ Stage VideoLayer::stage_blocks(int64_t, bool fresh)
+     const int buf = block_buf_[staged_.next_bank];
+     if (map_banks()) {
+         const StageTimes::Mark map_mark = step_start();
++        blank_hidden(&packed_);
+         const UploadPlan plan = map_.plan(packed_, staged_.next_bank, dictionary_);
+         step_end(Step::Map, map_mark);
+         staged_.raw = plan.bytes;
+         const StageTimes::Mark m = step_start();
+         staged_.accepted = crk::write_rects(
+-            map_.pixels(staged_.next_bank).data(), 544, 4, plan.rects, &rect_scratch_,
++            map_.pixels(staged_.next_bank).data(), crk::block_texels_w(p_.w), 4, plan.rects, &rect_scratch_,
+             [this, buf](const uint8_t *px, const PixelRect &r) { return g_->write(buf, r.x, r.y, r.w, r.h, px); },
+             &written);
+         step_end(Step::Write, m);
+diff --git a/native/cluster-render/src/video_layer.h b/native/cluster-render/src/video_layer.h
+index a3b85bb..ec7d55d 100644
+--- a/native/cluster-render/src/video_layer.h
++++ b/native/cluster-render/src/video_layer.h
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: a hosted video drawn
++ * inside the dials (dial_map.h). */
+ /* A video layer: decoded 4:2:0 frames, such as a CarPlay map, drawn with
+  * these upload rules:
+  *
+@@ -60,6 +62,7 @@
+ 
+ #include <memory>
+ 
++#include "dial_map.h"
+ #include "layer.h"
+ #include "map_upload.h"
+ #include "occlusion.h"
+@@ -89,13 +92,19 @@ struct VideoParams {
+  * bottom px below, blurred along the row by a Gaussian of sigma blur px (0:
+  * none) and darkened with the distance d from the rect to max(1/4, 1 - d /
+  * dim) (dim 0: not); the picture's own rows fade into them over fade px
+- * inside the rect. top and bottom 0: none. */
++ * inside the rect. top and bottom 0: none.
++ * dials: the picture drawn only inside BMW's dials instead, fading out over
++ * feather px (dial_map.h); a host has one or the other. */
+ struct VideoEdge {
+     uint32_t top = 0, bottom = 0, fade = 0, dim = 0, blur = 0;
++    bool dials = false;
++    uint32_t feather = kDialFeather;
+     bool on() const { return top || bottom; }
++    bool any() const { return on() || dials; }
+     bool operator==(const VideoEdge &o) const
+     {
+-        return top == o.top && bottom == o.bottom && fade == o.fade && dim == o.dim && blur == o.blur;
++        return top == o.top && bottom == o.bottom && fade == o.fade && dim == o.dim && blur == o.blur &&
++               dials == o.dials && (!dials || feather == o.feather);
+     }
+     bool operator!=(const VideoEdge &o) const { return !(*this == o); }
+ };
+@@ -168,8 +177,13 @@ public:
+     /* Its edge (none by default), within its target (the caller clamps
+      * it), drawn by these effects of the edge shaders above: two quads a
+      * kind, over the picture, shown with the atlas or the packed one. True
+-     * when it changed. A turned layer's edge is drawn unturned. */
+-    bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect);
++     * when it changed. A turned layer's edge is drawn unturned. With dials,
++     * its own two quads draw through dial_atlas and dial_block instead
++     * (dial_map.h's, for the effects the layer was made with). */
++    bool set_edge(const VideoEdge &e, int atlas_effect, int block_effect, int dial_atlas = 0, int dial_block = 0);
++    /* The renderer refused the quads the dials need, or those without them:
++     * nothing is drawn, and set_edge() called again tries again. */
++    bool edge_refused() const { return remake_; }
+     const VideoEdge &edge() const { return edge_; }
+     static const uint32_t kEdgeInset = 2;
+ 
+@@ -313,13 +327,24 @@ private:
+     Rect edge_at_;                               /* the rect they were made for */
+     void make_edge_quads();
+     void drop_edge_quads();
++    /* The dials (edge_.dials): the effects its quads draw through; where
++     * they lie in the panel, set on a quad; its quads made again after the
++     * dials came or went (remake_: refused, tried again); and the blocks no
++     * one sees, for the rect dial_at_. */
++    int dial_fx_[2] = {0, 0};
++    bool remake_ = false;
++    Rect dial_at_;
++    std::vector<uint8_t> dial_hidden_;
++    bool dial_uniforms(Graph *g, int quad) const;
++    void remake_quads();
++    void blank_hidden(std::vector<uint8_t> *blocks);
+     /* parked_: a failed exact write left the atlas unlike any frame; the
+      * target holds its flushes until the next whole write. first_: the
+      * scene's first write is still to go. source_: drawn by the composite. */
+     bool buffer_stale_ = false, parked_ = false, first_ = false, source_ = false;
+     bool dictionary_;
+     MapUpload map_;
+-    bool map_banks() const { return p_.map_updates && p_.w == 1088 && p_.h == 480; }
++    bool map_banks() const { return p_.map_updates && MapUpload::fits(p_.w, p_.h); }
+     std::vector<uint8_t> block_src_, packed_;
+     std::vector<uint8_t> block_mask_, block_scratch_;   /* always_packed's blocks to write, packed */
+     std::vector<crk::PixelRect> packed_out_;
+diff --git a/native/cluster-render/test/compositor_test.cpp b/native/cluster-render/test/compositor_test.cpp
+index 01ca16e..93a624a 100644
+--- a/native/cluster-render/test/compositor_test.cpp
++++ b/native/cluster-render/test/compositor_test.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: the map inside the
++ * dials (dial_map.h), its uploads and its stream. */
+ /* Host test for the compositor and its layers (compositor.h, layer.h,
+  * video_layer.h) on a fake renderer that keeps pending and flushed state
+  * apart (fake_graph.h):
+@@ -62,6 +64,7 @@
+ #include "../kit/yuv_atlas.h"
+ #include "../src/compositor.h"
+ #include "../src/curves.h"
++#include "../src/dial_map.h"
+ #include "fake_graph.h"
+ 
+ using namespace crs;
+@@ -91,6 +94,7 @@ struct CountingPort : Port {
+ };
+ 
+ static const uint32_t W = 1088, H = 480, AH = H + H / 2;
++static const char *const kDialSpeed = "#version 100\nvoid main() { gl_FragColor = vec4(0.0); }\n";
+ 
+ /* A map-like frame: smooth gradients, so changes are where the test puts them. */
+ static std::vector<uint8_t> frame(int seed)
+@@ -301,7 +305,7 @@ struct VideoView {
+     int atlas_quad = 0, block_quad = 0;
+ };
+ 
+-static VideoView video_view(FakeGraph *g)
++static VideoView video_view(FakeGraph *g, uint32_t w = W, uint32_t h = H)
+ {
+     VideoView v;
+     for (const auto &kv : g->shown.quads) {
+@@ -312,7 +316,7 @@ static VideoView video_view(FakeGraph *g)
+         if (b.f == TexFormat::R8) {
+             v.atlas = &b;
+             v.atlas_quad = kv.first;
+-        } else if (b.w == crk::block_texels_w(W) && b.h == crk::block_texels_h(H)) {
++        } else if (b.w == crk::block_texels_w(w) && b.h == crk::block_texels_h(h)) {
+             v.block_quad = kv.first;
+         }
+     }
+@@ -526,6 +530,395 @@ static void map_stream()
+     }
+ }
+ 
++/* ---- the large map and the dials (dial_map.h; cockpit-leger) -------------- */
++
++static const uint32_t DW = kDialMapW, DH = kDialMapH, DAH = DH + DH / 2;
++static const Rect kDialRect = {144, 76, DW, DH};   /* where Cockpit léger's app hosts it on the panel */
++
++static bool has(const std::string &text, const char *part) { return text.find(part) != std::string::npos; }
++
++/* A picture whose packed blocks are nearly all different (direct banks) or,
++ * plain, all of a few kinds (the dictionary's). */
++static std::vector<uint8_t> large_frame(int seed, bool plain)
++{
++    std::vector<uint8_t> f((size_t)DW * DAH, 128);
++    for (uint32_t y = 0; y < DH; y++)
++        for (uint32_t x = 0; x < DW; x++)
++            f[(size_t)y * DW + x] = plain ? (uint8_t)(((x / 64 + y / 64 + (uint32_t)seed) % 4) * 60)
++                                          : (uint8_t)(x * 7 + y * 13 + (x * y) / 5 + (uint32_t)seed * 31);
++    return f;
++}
++
++/* The bank a packed quad shows, its indices followed: the picture's blocks. */
++static std::vector<uint8_t> bank_blocks(FakeGraph *g, int quad)
++{
++    const FakeQuad &q = g->shown.quads.at(quad);
++    const std::vector<uint8_t> &px = g->shown.buffers.at(q.textures.at("u_image")).px;
++    auto on = q.uniforms.find("u_indexed");
++    if (on == q.uniforms.end() || on->second[0] == 0)
++        return px;
++    std::vector<uint8_t> out(px.size());
++    const size_t start = MapUpload(DW, DH).indices();
++    for (size_t i = 0; i < px.size(); i += 8) {
++        const size_t at = start + 8 * ((size_t)px[i / 4] + 256 * (size_t)px[i / 4 + 1]);
++        if (at + 8 <= px.size())
++            std::memcpy(&out[i], &px[at], 8);
++    }
++    return out;
++}
++
++static CompositorLimits large_limits()
++{
++    CompositorLimits lim;
++    lim.pixel_bytes = 24u << 20;   /* as the service makes it */
++    return lim;
++}
++
++/* The shaders' texts, the opening and the blocks it hides. */
++static void dials_shape()
++{
++    const std::string map = crk::map_block_shader(), wide = sized_map_shader(map, DW, DH);
++    ok("dials: the bank's lookup written for 1088x480 is the official text", sized_map_shader(map, W, H) == map);
++    ok("dials: written for 1632x540: 204 texels to a row of blocks, an 816x135 bank, its dictionary past 34 rows",
++       wide != map && has(wide, "mod(blk.y, 4.0) * 204.0") && has(wide, "vec2(816.0, 135.0)") &&
++           has(wide, "(ix + 0.5) / 408.0") && has(wide, "ix - row * 408.0, 34.0 + row") && !has(wide, "272.0") &&
++           !has(wide, "136.0"));
++    ok("dials: a shader without the lookup: none", sized_map_shader(crk::kBlockFragmentShader, DW, DH).empty());
++    bool good = true;
++    for (const std::string &official : {std::string(crk::kAtlasFragmentShader), std::string(crk::kBlockFragmentShader),
++                                        map, wide}) {
++        const std::string m = dial_masked(official);
++        const size_t body = m.find("void main()");
++        good = good && !m.empty() && body != std::string::npos && m.find("discard") < m.find("texture2D(", body) &&
++               has(m, "gl_FragColor = vec4(dial_c, u_opacity * dial_alpha(dial, dial_c));") &&
++               m.compare(0, 60, official, 0, 60) == 0;
++    }
++    ok("dials: each video shader masked: outside left before anything is read, its own colour, its opacity", good);
++    ok("dials: a text laid out otherwise: none",
++       dial_masked("").empty() && dial_masked("void main() { gl_FragColor = vec4(1.0); }").empty() &&
++           dial_masked(std::string(crk::kAtlasFragmentShader) + " ").empty());
++
++    const float black[3] = {0, 0, 0}, white[3] = {1, 1, 1};
++    auto a = [&](float x, float y, const float *c) { return dial_alpha(x, y, (float)kDialFeather, c); };
++    ok("dials: drawn whole in the middle, not at all past the dials, the same on both sides",
++       a(960, 360, white) == 1.0f && a(960, 360, black) == 1.0f && a(140, 360, black) == 0.0f &&
++           a(1780, 360, black) == 0.0f && a(0, 0, black) == 0.0f && a(300, 300, black) == a(1620, 300, black) &&
++           a(1500, 200, white) == a(420, 200, white));
++    float edge = 0;
++    for (int x = 0; x < 1920; x++)
++        for (int y : {(int)kDialRect.y, (int)(kDialRect.y + DH) - 1})
++            edge = std::max(edge, a((float)x + 0.5f, (float)y + 0.5f, black));
++    for (int y = 0; y < 720; y++)
++        for (int x : {(int)kDialRect.x, (int)(kDialRect.x + DW) - 1})
++            edge = std::max(edge, a((float)x + 0.5f, (float)y + 0.5f, black));
++    ok("dials: nothing drawn at the rect's own sides: the picture never ends in a line", edge == 0.0f);
++    float gear = 0;
++    for (int y = 646; y <= 720; y++)
++        for (int x = 1380; x <= 1460; x++)
++            gear = std::max(gear, a((float)x, (float)y, black));
++    ok("dials: nothing drawn over BMW's gear window", gear == 0.0f);
++    ok("dials: the fade's width held in 28 to 160 px, 52 when none is named",
++       dial_feather(0) == 52 && dial_feather(1) == 52 && dial_feather(10) == 28 && dial_feather(60) == 60 &&
++           dial_feather(500) == 160);
++
++    std::vector<uint8_t> hidden;
++    const uint32_t n = dial_hidden_blocks(kDialRect, DW, DH, &hidden);
++    float most = 0;
++    uint32_t marked = 0;
++    for (uint32_t by = 0; by < DH / 4; by++)
++        for (uint32_t bx = 0; bx < DW / 4; bx++) {
++            if (!hidden[(size_t)by * (DW / 4) + bx])
++                continue;
++            marked++;
++            for (uint32_t k = 0; k < 16; k++) {
++                const float x = (float)kDialRect.x + (float)(bx * 4 + k % 4) + 0.5f,
++                            y = (float)kDialRect.y + (float)(by * 4 + k / 4) + 0.5f;
++                most = std::max(most, std::max(a(x, y, black), a(x, y, white)));
++            }
++        }
++    std::printf("     %u of %u blocks hidden (%.1f %%), a pixel of theirs drawn at most at %.4f\n", n,
++                DW / 4 * (DH / 4), 100.0 * n / (DW / 4 * (DH / 4)), most);
++    ok("dials: about 15 % of the large map's blocks hidden, none of their pixels seen",
++       n == marked && n > 8000 && n < 9000 && most <= 0.002f);
++}
++
++/* map_uploads() for the large map's banks. */
++static void large_map_uploads()
++{
++    using Bytes = std::vector<uint8_t>;
++    MapUpload m(DW, DH);
++    const MapUpload usual;
++    ok("large map: two sizes of picture, no other",
++       MapUpload::fits(W, H) && MapUpload::fits(DW, DH) && !MapUpload::fits(DW, 720) && !MapUpload::fits(W, DH) &&
++           !MapUpload::fits(DW, H) && !MapUpload::fits(0, 0));
++    ok("large map: a bank of 440,640 bytes, 110,976 of them indices; the usual map's sizes as they were",
++       m.bytes() == 440640 && m.indices() == 110976 && m.row() == 3264 &&
++           MapUpload::memory(DW, DH) == 3 * m.bytes() + 2 * 131072 && usual.bytes() == size_t(MapUpload::kBytes) &&
++           usual.indices() == size_t(MapUpload::kIndices) && usual.row() == size_t(MapUpload::kRow) &&
++           MapUpload::memory(W, H) == 3 * size_t(MapUpload::kBytes) + 2 * size_t(MapUpload::kTable));
++    Bytes blocks(m.bytes()), banks[2];
++    for (size_t i = 0; i < blocks.size(); i += 8) {
++        blocks[i] = (uint8_t)(i / 8);
++        blocks[i + 1] = (uint8_t)(i / 2048);
++    }
++    auto send = [&](int bank, bool commit) {
++        Bytes src = blocks;
++        const auto plan = m.plan(src, bank, true);
++        banks[bank].resize(blocks.size());
++        crk::copy_rects(banks[bank].data(), m.pixels(bank).data(), crk::block_texels_w(DW), 4, plan.rects);
++        m.commit(bank, commit);
++        return plan.bytes;
++    };
++    ok("large map: a first picture of blocks all different: whole and direct",
++       send(0, true) == blocks.size() && !m.indexed(0) && banks[0] == blocks);
++    blocks[0]++;
++    send(1, true);
++    blocks.back()++;
++    const size_t partial = send(0, true);
++    ok("large map: a sparse change compared with its own bank, the picture between included",
++       partial < 1024 && banks[0] == blocks && !m.indexed(0));
++    send(1, false);
++    ok("large map: a failed bank rebuilt", send(1, true) == blocks.size() && banks[1] == blocks);
++    for (size_t i = 0; i < blocks.size(); i += 8)
++        blocks[i + 1] &= 3;
++    const size_t packed = send(0, true);
++    bool match = m.indexed(0) && packed < blocks.size() / 2;
++    for (size_t i = 0; i < blocks.size() && match; i += 8) {
++        const size_t at = m.indices() + 8 * ((size_t)banks[0][i / 4] + 256 * (size_t)banks[0][i / 4 + 1]);
++        match = at + 8 <= packed && !std::memcmp(&banks[0][at], &blocks[i], 8);
++    }
++    ok("large map: the dictionary gives back every block, two-byte indices included", match);
++    blocks[0]++;
++    const size_t delta = send(0, true);
++    ok("large map: an indexed bank reuses what did not change", m.indexed(0) && delta < packed);
++    m.reset();
++    ok("large map: a new scene starts from nothing", send(0, true) >= m.indices());
++}
++
++/* map_stream() for the large map: its dictionary, its refinement and what a
++ * refused flush leaves. */
++static void large_map_stream()
++{
++    for (const char *failure : {"", "u_indexed"}) {
++        Rig r(4000 * 1024, large_limits());
++        const bool reject = *failure != 0;
++        r.gpu.reject = failure;
++        VideoParams vp;
++        vp.w = DW;
++        vp.h = DH;
++        vp.level_bits = 0;
++        vp.map_updates = true;
++        std::string err;
++        const uint32_t id = r.comp->add_video(1, r.panel, params(Klass::Content, kDialRect), vp, r.now, &err);
++        auto *v = static_cast<VideoLayer *>(r.comp->layer(1, id));
++        const std::vector<uint8_t> a = large_frame(1, true), b = large_frame(2, true), c = large_frame(3, true);
++        v->offer(a.data(), r.now);
++        r.step(10);
++        r.slots.on_shown(0x01000400, r.now);
++        FakeGraph *g = r.g("panel");
++        v->offer(b.data(), r.now);
++        for (int i = 0; i < 100 && g->flushes < 2; ++i)
++            r.step(10);
++        VideoView view = video_view(g, DW, DH);
++        const FakeQuad q = g->shown.quads.at(view.block_quad);
++        std::vector<uint8_t> packed(crk::block_bytes(DW, DH));
++        crk::pack_blocks(b.data(), DW, DH, packed.data(), 1);
++        ok(reject ? "large map: its dictionary shader refused: direct blocks" :
++                    "large map: a picture in motion goes as blocks through its own dictionary shader",
++           q.visible && bank_blocks(g, view.block_quad) == packed &&
++               (reject ? !q.uniforms.count("u_indexed") && r.gpu.effects[q.effect] == crk::kBlockFragmentShader :
++                         q.uniforms.at("u_indexed")[0] == 1 && has(r.gpu.effects[q.effect], "vec2(816.0, 135.0)")));
++        if (!reject) {
++            v->offer(c.data(), r.now);
++            g->fail_flush = true;
++            r.run(50);
++            g->fail_flush = false;
++        }
++        for (int i = 0; i < 100; i++) {
++            v->repeat(r.now);
++            r.step(34);
++        }
++        view = video_view(g, DW, DH);
++        ok(reject ? "large map: still: the exact picture comes back" :
++                    "large map: a refused flush forgotten: the exact newest picture comes back",
++           g->shown.quads.at(view.atlas_quad).visible && !g->shown.quads.at(view.block_quad).visible &&
++               view.atlas->px == (reject ? b : c));
++        if (!reject) {
++            const size_t shaders = r.gpu.effects.size();
++            ok("large map: a second one compiles nothing more, both within the service's memory",
++               r.comp->add_video(1, r.panel, params(Klass::Content, kDialRect), vp, r.now, &err) != 0 &&
++                   r.gpu.effects.size() == shaders);
++        }
++    }
++}
++
++/* A map hosted on the panel inside the dials, by a client's layers. */
++static void dials_drawn()
++{
++    Rig r(5500 * 1024, large_limits());
++    std::string err;
++    const uint32_t app = r.comp->add_effect(1, r.panel, params(Klass::Content, R(334, 318, 296, 108)), "", kDialSpeed, 0,
++                                            r.now, &err);
++    LayerParams lp = params(Klass::Content, kDialRect);
++    lp.hosted = "map";
++    VideoParams vp;
++    vp.w = DW;
++    vp.h = DH;
++    vp.level_bits = 0;
++    vp.map_updates = true;
++    const uint32_t id = r.comp->add_video(2, r.panel, lp, vp, r.now, &err);
++    auto *v = static_cast<VideoLayer *>(r.comp->layer(2, id));
++    VideoParams small;
++    small.w = 128;
++    small.h = 96;
++    const uint32_t other = r.comp->add_video(3, r.panel, params(Klass::Content, R(10, 10, 128, 96)), small, r.now, &err);
++    const std::vector<uint8_t> sf(128 * 144, 90);
++    static_cast<VideoLayer *>(r.comp->layer(3, other))->offer(sf.data(), r.now);
++    Host h;
++    h.rect = kDialRect;
++    h.src = R(0, 0, W, H);
++    h.edge.dials = true;
++    const bool hosted = r.comp->host_layers(1, r.panel, r.map, h, &err);
++    const std::vector<uint8_t> a = large_frame(1, false), b = large_frame(2, false), c = large_frame(3, true);
++    v->offer(a.data(), r.now);
++    r.run(100);
++    r.slots.on_shown(0x01000400, r.now);
++    r.run(600);
++    FakeGraph *g = r.g("panel");
++    VideoView view = video_view(g, DW, DH);
++    auto quad = [&](int q) { return g->shown.quads.at(q); };
++    auto text = [&](int q) { return r.gpu.effects[g->shown.quads.at(q).effect]; };
++    /* video_view() may have found the small one's atlas: the large one's */
++    auto large = [&] {
++        view = video_view(g, DW, DH);
++        for (const auto &kv : g->shown.quads) {
++            auto t = kv.second.textures.find("u_image");
++            if (t != kv.second.textures.end() && g->shown.buffers.at(t->second).f == TexFormat::R8 && kv.second.r.w == DW) {
++                view.atlas_quad = kv.first;
++                view.atlas = &g->shown.buffers.at(t->second);
++            }
++        }
++    };
++    large();
++    const std::vector<float> at = {144, 76, 1632, 540}, feather = {52};
++    ok("dials: the hosted map drawn by the masked shader, told where it lies and how wide it fades",
++       app && id && hosted && view.atlas_quad && quad(view.atlas_quad).visible &&
++           text(view.atlas_quad) == dial_masked(crk::kAtlasFragmentShader) &&
++           quad(view.atlas_quad).uniforms["u_dial"] == at && quad(view.atlas_quad).uniforms["u_feather"] == feather &&
++           quad(view.atlas_quad).uniforms["u_opacity"][0] == 1.0f && view.atlas->px == a);
++    bool alone = false;
++    for (const auto &kv : g->shown.quads)
++        alone = alone || (kv.second.r.w == 128 && kv.second.visible &&
++                          r.gpu.effects[kv.second.effect] == crk::kAtlasFragmentShader && !kv.second.uniforms.count("u_dial"));
++    ok("dials: another app's video there drawn as ever", alone);
++
++    std::vector<uint8_t> hidden, packed(crk::block_bytes(DW, DH));
++    dial_hidden_blocks(kDialRect, DW, DH, &hidden);
++    /* every block seen is the picture's, every hidden one empty */
++    auto seen = [&](const std::vector<uint8_t> &f, bool masked) {
++        const std::vector<uint8_t> got = bank_blocks(g, view.block_quad);
++        crk::pack_blocks(f.data(), DW, DH, packed.data(), 1);
++        const uint8_t none[8] = {};
++        bool good = got.size() == packed.size();
++        for (size_t i = 0; good && i < hidden.size(); i++)
++            good = !std::memcmp(&got[i * 8], masked && hidden[i] ? none : &packed[i * 8], 8);
++        return good;
++    };
++    auto move = [&](const std::vector<uint8_t> &f) {
++        const uint64_t before = g->flushes;
++        v->offer(f.data(), r.now);
++        for (int i = 0; i < 100 && g->flushes == before; i++)
++            r.step(10);
++        large();
++    };
++    move(b);
++    ok("dials: in motion: the blocks seen are the picture's, the hidden ones are not sent",
++       quad(view.block_quad).visible && !quad(view.atlas_quad).visible && seen(b, true) &&
++           quad(view.block_quad).uniforms["u_dial"] == at && has(text(view.block_quad), "vec2(816.0, 135.0)") &&
++           has(text(view.block_quad), "dial_alpha(dial, dial_c)"));
++    move(c);
++    ok("dials: a plain picture through the dictionary, the same",
++       quad(view.block_quad).uniforms["u_indexed"][0] == 1 && seen(c, true));
++
++    /* The mask taken away in motion: the official quads, on the same
++     * buffers, shown as before; then the hidden blocks are real again. */
++    h.edge.dials = false;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(30);
++    large();
++    const FakeQuad plain = quad(view.block_quad);
++    ok("dials: the mask taken away: drawn whole by the official shader, the same bank, nothing hidden or faded",
++       plain.visible && plain.uniforms.at("u_opacity")[0] == 1.0f && !plain.uniforms.count("u_dial") &&
++           text(view.block_quad) == sized_map_shader(crk::map_block_shader(), DW, DH) && !quad(view.atlas_quad).visible &&
++           text(view.atlas_quad) == crk::kAtlasFragmentShader);
++    move(b);
++    ok("dials: without it every block is sent again", seen(b, false));
++    r.run(1500);
++    large();
++    ok("dials: still, without it: the exact picture", quad(view.atlas_quad).visible && view.atlas->px == b);
++    h.edge.dials = true;
++    h.edge.feather = 80;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(30);
++    large();
++    const std::vector<float> wider = {80};
++    ok("dials: the mask back on a still picture, another width: masked, nothing written again",
++       text(view.atlas_quad) == dial_masked(crk::kAtlasFragmentShader) && quad(view.atlas_quad).visible &&
++           quad(view.atlas_quad).uniforms["u_feather"] == wider && view.atlas->px == b);
++    h.edge.feather = 40;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(30);
++    const int same = view.atlas_quad;
++    large();
++    const std::vector<float> narrower = {40};
++    ok("dials: another width alone: the same quad", same == view.atlas_quad &&
++                                                        quad(view.atlas_quad).uniforms["u_feather"] == narrower);
++    move(a);
++    ok("dials: and in motion", seen(a, true) && quad(view.block_quad).uniforms["u_feather"] == narrower);
++
++    /* A display that refuses the quads for a moment: no map drawn over the
++     * dials meanwhile, and the masked one as soon as it takes them. */
++    h.edge.dials = false;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(30);
++    g->unknown_uniform = "u_dial";
++    h.edge.dials = true;
++    r.comp->host_layers(1, r.panel, r.map, h, &err);
++    r.run(30);
++    int drawn = 0;
++    for (const auto &kv : g->shown.quads)
++        drawn += kv.second.r.w == DW && kv.second.visible;
++    ok("dials: its quads refused: the map not drawn over the dials", drawn == 0);
++    g->unknown_uniform.clear();
++    r.run(30);
++    large();
++    ok("dials: taken again: the masked map back", view.atlas_quad && quad(view.block_quad).visible &&
++                                                      quad(view.block_quad).uniforms["u_dial"] == at && seen(a, true));
++
++    /* The panel published again (its scene taken): the mask with it. */
++    r.comp->unhost_layers(1, r.map);
++    r.run(30);
++    large();
++    ok("dials: the host gone: the official shader again", text(view.block_quad) != std::string() &&
++                                                             !has(text(view.block_quad), "dial_alpha"));
++
++    /* A display that does not take the mask's shaders. */
++    Rig no(5500 * 1024, large_limits());
++    no.gpu.reject = "u_dial";
++    ok("dials: their shaders refused: said so, the ones made dropped", !no.comp->dial_effects() && [&] {
++        for (const auto &kv : no.gpu.effects)
++            if (has(kv.second, "u_dial"))
++                return false;
++        return true;
++    }());
++    ok("dials: compiled once, all four", r.comp->dial_effects() && [&] {
++        int n = 0;
++        for (const auto &kv : r.gpu.effects)
++            n += has(kv.second, "u_dial");
++        return n == 4;
++    }());
++}
++
+ static void packed_motion()
+ {
+     Rig r(1000 * 1024);   /* 1000 KB/s: a whole atlas (783,360 B) is 0.77 s of budget */
+@@ -4143,6 +4536,10 @@ int main()
+     packed_motion();
+     map_uploads();
+     map_stream();
++    dials_shape();
++    large_map_uploads();
++    large_map_stream();
++    dials_drawn();
+     always_packed();
+     always_packed_again();
+     always_packed_scattered();
+diff --git a/native/cluster-render/test/dial_gl_check.cpp b/native/cluster-render/test/dial_gl_check.cpp
+new file mode 100644
+index 0000000..6df72e2
+--- /dev/null
++++ b/native/cluster-render/test/dial_gl_check.cpp
+@@ -0,0 +1,388 @@
++/* SPDX-License-Identifier: GPL-3.0-or-later
++ * Copyright (C) 2026 Robert Nisipeanu: the EGL context and the drawing
++ *   helpers, from text_gl_check.cpp
++ * Written 2026-12-23 by yahyaMIf for cockpit-leger, a modified version of
++ * cluster-render 0.11.0. */
++/* The map drawn inside BMW's dials (src/dial_map.h) by a GLES 2 context on
++ * the host (Mesa's software renderer, through EGL loaded at run time), with
++ * the shaders the service compiles: the exact atlas, direct blocks and the
++ * two sizes of indexed banks, each compared pixel by pixel over the whole
++ * 1920x720 panel with the same colours and opacity worked out on the CPU,
++ * the hidden blocks left out of the bank; and the large map's lookup without
++ * the mask. Given a file's name, writes there what a map looks like inside
++ * the dials (a PPM; a made-up map). Skipped, and says so, where the host has
++ * no EGL; failed instead with CR_REQUIRE_GL set (CI). */
++#include <dlfcn.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++#include "block_pack.h"
++#include "dial_map.h"
++#include "dirty_tiles.h"
++#include "graph.h"
++#include "map_upload.h"
++#include "video_layer.h"
++#include "yuv_atlas.h"
++
++namespace {
++
++int failures = 0;
++
++void ok(const char *what, bool good)
++{
++    std::printf("%s %s\n", good ? "ok  " : "FAIL", what);
++    failures += !good;
++}
++
++typedef void *(*GetProc)(const char *);
++GetProc get_proc = nullptr;
++
++template <typename F> F gl(const char *name) { return (F)get_proc(name); }
++
++/* A surfaceless GLES 2 context, current; false when there is none. */
++bool context(std::string *why)
++{
++    void *egl = dlopen("libEGL.so.1", RTLD_NOW);
++    if (!egl) {
++        *why = "no libEGL.so.1";
++        return false;
++    }
++    get_proc = (GetProc)dlsym(egl, "eglGetProcAddress");
++    typedef void *Display;
++    auto platform_display = (Display(*)(unsigned, void *, const int *))get_proc("eglGetPlatformDisplayEXT");
++    auto initialize = (unsigned (*)(Display, int *, int *))dlsym(egl, "eglInitialize");
++    auto bind_api = (unsigned (*)(unsigned))dlsym(egl, "eglBindAPI");
++    auto choose = (unsigned (*)(Display, const int *, void **, int, int *))dlsym(egl, "eglChooseConfig");
++    auto create = (void *(*)(Display, void *, void *, const int *))dlsym(egl, "eglCreateContext");
++    auto make_current = (unsigned (*)(Display, void *, void *, void *))dlsym(egl, "eglMakeCurrent");
++    Display d = platform_display ? platform_display(0x31DD /* EGL_PLATFORM_SURFACELESS_MESA */, nullptr, nullptr)
++                                 : nullptr;
++    int major = 0, minor = 0;
++    if (!d || !initialize || !initialize(d, &major, &minor)) {
++        *why = "no surfaceless EGL display";
++        return false;
++    }
++    bind_api(0x30A0 /* EGL_OPENGL_ES_API */);
++    const int config_attrs[] = {0x3040 /* EGL_RENDERABLE_TYPE */, 4 /* EGL_OPENGL_ES2_BIT */, 0x3038};
++    void *config = nullptr;
++    int n = 0;
++    choose(d, config_attrs, &config, 1, &n);
++    const int es2_attrs[] = {0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 2, 0x3038};
++    void *c = create(d, n ? config : nullptr, nullptr, es2_attrs);
++    if (!c || !make_current(d, nullptr, nullptr, c)) {
++        *why = "no GLES 2 context";
++        return false;
++    }
++    return true;
++}
++
++const unsigned GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPILE_STATUS = 0x8B81,
++               GL_LINK_STATUS = 0x8B82, GL_TEXTURE_2D = 0x0DE1, GL_LUMINANCE = 0x1909, GL_RGBA = 0x1908,
++               GL_UNSIGNED_BYTE = 0x1401, GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800,
++               GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_NEAREST = 0x2600, GL_LINEAR = 0x2601,
++               GL_CLAMP_TO_EDGE = 0x812F, GL_FRAMEBUFFER = 0x8D40, GL_COLOR_ATTACHMENT0 = 0x8CE0,
++               GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_COLOR_BUFFER_BIT = 0x4000, GL_FLOAT = 0x1406,
++               GL_TRIANGLE_STRIP = 0x0005, GL_UNPACK_ALIGNMENT = 0x0CF5, GL_PACK_ALIGNMENT = 0x0D05;
++
++unsigned shader(unsigned kind, const char *src)
++{
++    const unsigned s = gl<unsigned (*)(unsigned)>("glCreateShader")(kind);
++    gl<void (*)(unsigned, int, const char *const *, const int *)>("glShaderSource")(s, 1, &src, nullptr);
++    gl<void (*)(unsigned)>("glCompileShader")(s);
++    int good = 0;
++    gl<void (*)(unsigned, unsigned, int *)>("glGetShaderiv")(s, GL_COMPILE_STATUS, &good);
++    if (!good) {
++        char log[1024] = {};
++        gl<void (*)(unsigned, int, int *, char *)>("glGetShaderInfoLog")(s, sizeof log, nullptr, log);
++        std::printf("     %s\n", log);
++    }
++    return good ? s : 0;
++}
++
++unsigned program(const std::string &fs_src)
++{
++    const unsigned vs = shader(GL_VERTEX_SHADER, crs::kQuadVertexShader), fs = shader(GL_FRAGMENT_SHADER, fs_src.c_str());
++    if (!vs || !fs)
++        return 0;
++    const unsigned prog = gl<unsigned (*)()>("glCreateProgram")();
++    gl<void (*)(unsigned, unsigned)>("glAttachShader")(prog, vs);
++    gl<void (*)(unsigned, unsigned)>("glAttachShader")(prog, fs);
++    gl<void (*)(unsigned, unsigned, const char *)>("glBindAttribLocation")(prog, 0, "a_position");
++    gl<void (*)(unsigned)>("glLinkProgram")(prog);
++    int linked = 0;
++    gl<void (*)(unsigned, unsigned, int *)>("glGetProgramiv")(prog, GL_LINK_STATUS, &linked);
++    return linked ? prog : 0;
++}
++
++unsigned texture(uint32_t tw, uint32_t th, unsigned format, unsigned filter, const void *px)
++{
++    unsigned t = 0;
++    gl<void (*)(int, unsigned *)>("glGenTextures")(1, &t);
++    gl<void (*)(unsigned, unsigned)>("glBindTexture")(GL_TEXTURE_2D, t);
++    gl<void (*)(unsigned, int)>("glPixelStorei")(GL_UNPACK_ALIGNMENT, 1);
++    gl<void (*)(unsigned, int, int, int, int, int, unsigned, unsigned, const void *)>("glTexImage2D")(
++        GL_TEXTURE_2D, 0, (int)format, (int)tw, (int)th, 0, format, GL_UNSIGNED_BYTE, px);
++    auto param = gl<void (*)(unsigned, unsigned, int)>("glTexParameteri");
++    param(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, (int)filter);
++    param(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, (int)filter);
++    param(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (int)GL_CLAMP_TO_EDGE);
++    param(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (int)GL_CLAMP_TO_EDGE);
++    return t;
++}
++
++const int PW = (int)crs::kDialPanelW, PH = (int)crs::kDialPanelH;
++
++/* What fs draws of a w x h picture held in a texture tw x th, in r of the
++ * empty panel, unblended: RGBA, rows from the top; empty when it does not
++ * compile. indexed: u_indexed, -1 where the shader has none. */
++std::vector<uint8_t> draw(const std::string &fs, uint32_t w, uint32_t h, uint32_t tw, uint32_t th, unsigned format,
++                          const uint8_t *px, int indexed, const crs::Rect &r, float feather)
++{
++    const unsigned prog = program(fs);
++    if (!prog)
++        return {};
++    gl<void (*)(unsigned)>("glUseProgram")(prog);
++    auto loc = [&](const char *name) { return gl<int (*)(unsigned, const char *)>("glGetUniformLocation")(prog, name); };
++    auto one = gl<void (*)(int, float)>("glUniform1f");
++    const unsigned target = texture((uint32_t)PW, (uint32_t)PH, GL_RGBA, GL_NEAREST, nullptr);
++    unsigned fbo = 0;
++    gl<void (*)(int, unsigned *)>("glGenFramebuffers")(1, &fbo);
++    gl<void (*)(unsigned, unsigned)>("glBindFramebuffer")(GL_FRAMEBUFFER, fbo);
++    gl<void (*)(unsigned, unsigned, unsigned, unsigned, int)>("glFramebufferTexture2D")(
++        GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
++    if (gl<unsigned (*)(unsigned)>("glCheckFramebufferStatus")(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
++        return {};
++    texture(tw, th, format, format == GL_LUMINANCE ? GL_LINEAR : GL_NEAREST, px);
++    const float sx = 2.0f * (float)r.w / (float)PW, sy = 2.0f * (float)r.h / (float)PH;
++    const float mvp[16] = {sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, 2.0f * (float)r.x / (float)PW - 1.0f,
++                           1.0f - 2.0f * (float)(r.y + (int32_t)r.h) / (float)PH, 0, 1};
++    gl<void (*)(int, int, unsigned char, const float *)>("glUniformMatrix4fv")(loc("u_mvp"), 1, 0, mvp);
++    gl<void (*)(int, int)>("glUniform1i")(loc("u_image"), 0);
++    gl<void (*)(int, float, float)>("glUniform2f")(loc("u_size"), (float)w, (float)h);
++    one(loc("u_opacity"), 1.0f);
++    if (indexed >= 0)
++        one(loc("u_indexed"), (float)indexed);
++    gl<void (*)(int, float, float, float, float)>("glUniform4f")(loc("u_dial"), (float)r.x, (float)r.y, (float)r.w,
++                                                                 (float)r.h);
++    one(loc("u_feather"), feather);
++    gl<void (*)(int, int, int, int)>("glViewport")(0, 0, PW, PH);
++    gl<void (*)(float, float, float, float)>("glClearColor")(0, 0, 0, 0);
++    gl<void (*)(unsigned)>("glClear")(GL_COLOR_BUFFER_BIT);
++    const float corners[8] = {0, 0, 1, 0, 0, 1, 1, 1};
++    gl<void (*)(unsigned, int, unsigned, unsigned char, int, const void *)>("glVertexAttribPointer")(0, 2, GL_FLOAT, 0, 8,
++                                                                                                   corners);
++    gl<void (*)(unsigned)>("glEnableVertexAttribArray")(0);
++    gl<void (*)(unsigned, int, int)>("glDrawArrays")(GL_TRIANGLE_STRIP, 0, 4);
++    std::vector<uint8_t> up((size_t)PW * PH * 4), out(up.size());
++    gl<void (*)(unsigned, int)>("glPixelStorei")(GL_PACK_ALIGNMENT, 1);
++    gl<void (*)(int, int, int, int, unsigned, unsigned, void *)>("glReadPixels")(0, 0, PW, PH, GL_RGBA, GL_UNSIGNED_BYTE,
++                                                                                  up.data());
++    for (int y = 0; y < PH; y++)   /* GL's rows from the bottom */
++        std::memcpy(&out[(size_t)y * PW * 4], &up[(size_t)(PH - 1 - y) * PW * 4], (size_t)PW * 4);
++    return out;
++}
++
++/* A made-up map at night, w x h: blocks of houses, streets, the route and
++ * the car, turned a little as in motion; as the 4:2:0 atlas a phone's
++ * picture becomes. bright: by day. */
++std::vector<uint8_t> made_up_map(uint32_t w, uint32_t h, bool bright)
++{
++    const float cx = (float)w * 0.604f, cy = (float)h * 0.746f;   /* the car, as Waze keeps it in the safe part */
++    std::vector<float> rgb((size_t)w * h * 3);
++    for (uint32_t y = 0; y < h; y++)
++        for (uint32_t x = 0; x < w; x++) {
++            const float dx = (float)x - cx, dy = (float)y - cy;
++            const float u = dx * 0.966f + dy * 0.259f, v = -dx * 0.259f + dy * 0.966f;
++            const float gu = std::fabs(std::fmod(std::fabs(u) + 90.0f, 180.0f) - 90.0f),
++                        gv = std::fabs(std::fmod(std::fabs(v + 60.0f) + 70.0f, 140.0f) - 70.0f);
++            float c[3] = {bright ? 232.0f : 34.0f, bright ? 236.0f : 40.0f, bright ? 240.0f : 54.0f};
++            auto put = [&](float r, float g, float b) { c[0] = r; c[1] = g; c[2] = b; };
++            if (std::fmod(std::fabs(u) + 90.0f, 360.0f) > 230.0f && std::fmod(std::fabs(v) + 40.0f, 420.0f) > 300.0f)
++                put(bright ? 196.0f : 30.0f, bright ? 226.0f : 62.0f, bright ? 190.0f : 48.0f);   /* a park */
++            if (std::min(gu, gv) < 7.0f)
++                put(bright ? 255.0f : 78.0f, bright ? 255.0f : 88.0f, bright ? 255.0f : 106.0f);
++            if (std::fabs(v + 130.0f) < 15.0f)
++                put(bright ? 250.0f : 120.0f, bright ? 214.0f : 112.0f, bright ? 120.0f : 84.0f);   /* a main road */
++            const bool ahead = std::fabs(dx) < 8.0f && dy < 0 && v > -130.0f, then = std::fabs(v + 130.0f) < 8.0f && dx > -34.0f;
++            if (ahead || then)
++                put(150, 92, 255);   /* the route */
++            if (dy > -20.0f && dy < 18.0f && std::fabs(dx) < (dy + 20.0f) * 0.55f && !(dy > 8.0f && std::fabs(dx) < (dy - 8.0f) * 1.1f))
++                put(64, 196, 255);   /* the car */
++            for (int k = 0; k < 3; k++)
++                rgb[((size_t)y * w + x) * 3 + k] = c[k];
++        }
++    std::vector<uint8_t> a((size_t)w * crk::atlas_height(h));
++    auto level = [](float f) { return (uint8_t)std::lround(std::max(0.0f, std::min(255.0f, f))); };
++    for (uint32_t y = 0; y < h; y++)
++        for (uint32_t x = 0; x < w; x++) {
++            const float *c = &rgb[((size_t)y * w + x) * 3];
++            a[(size_t)y * w + x] = level(0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]);
++        }
++    for (uint32_t y = 0; y < h / 2; y++)
++        for (uint32_t x = 0; x < w / 2; x++) {
++            float c[3] = {0, 0, 0};
++            for (uint32_t k = 0; k < 4; k++)
++                for (int i = 0; i < 3; i++)
++                    c[i] += rgb[(((size_t)y * 2 + k / 2) * w + x * 2 + k % 2) * 3 + i] / 4;
++            const float luma = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
++            a[(size_t)(h + y) * w + x] = level(128.0f + (c[2] - luma) / 1.772f);
++            a[(size_t)(h + y) * w + w / 2 + x] = level(128.0f + (c[0] - luma) / 1.402f);
++        }
++    return a;
++}
++
++struct Difference {
++    int alpha = 0, colour = 0;   /* the largest, in levels */
++    long drawn = 0;              /* pixels drawn */
++};
++
++/* got against colour(px, py) of the picture drawn in r at its own size,
++ * at the dials' opacity (masked) or whole. */
++template <typename Colour>
++Difference compare(const std::vector<uint8_t> &got, const crs::Rect &r, float feather, bool masked, Colour colour)
++{
++    Difference d;
++    for (int y = 0; y < PH; y++)
++        for (int x = 0; x < PW; x++) {
++            const uint8_t *p = &got[((size_t)y * PW + x) * 4];
++            const int px = x - r.x, py = y - r.y;
++            uint8_t rgb[3] = {0, 0, 0};
++            float a = 0;
++            if (px >= 0 && py >= 0 && px < (int)r.w && py < (int)r.h) {
++                colour((uint32_t)px, (uint32_t)py, rgb);
++                const float c[3] = {(float)rgb[0] / 255.0f, (float)rgb[1] / 255.0f, (float)rgb[2] / 255.0f};
++                a = masked ? crs::dial_alpha((float)x + 0.5f, (float)y + 0.5f, feather, c) : 1.0f;
++            }
++            d.alpha = std::max(d.alpha, std::abs((int)p[3] - (int)std::lround(a * 255.0f)));
++            d.drawn += p[3] != 0;
++            if (a > 0.02f)
++                for (int k = 0; k < 3; k++)
++                    d.colour = std::max(d.colour, std::abs((int)p[k] - (int)rgb[k]));
++        }
++    return d;
++}
++
++void say(const char *what, const Difference &d)
++{
++    std::printf("     %s: %ld pixels drawn, off by at most %d in opacity and %d in colour (of 255)\n", what, d.drawn, d.alpha,
++                d.colour);
++}
++
++/* The bank an update leaves on the display: written by the plan's rects. */
++std::vector<uint8_t> bank(uint32_t w, uint32_t h, std::vector<uint8_t> blocks, bool *indexed)
++{
++    crs::MapUpload m(w, h);
++    const crk::UploadPlan plan = m.plan(blocks, 0, true);
++    std::vector<uint8_t> out(m.bytes(), 0xAA);   /* what is not written must not be read */
++    crk::copy_rects(out.data(), m.pixels(0).data(), crk::block_texels_w(w), 4, plan.rects);
++    m.commit(0, true);
++    *indexed = m.indexed(0);
++    return out;
++}
++
++bool write_ppm(const char *path, const std::vector<uint8_t> &rgba)
++{
++    FILE *f = std::fopen(path, "wb");
++    if (!f)
++        return false;
++    std::fprintf(f, "P6\n%d %d\n255\n", PW, PH);
++    bool good = true;
++    for (size_t i = 0; i < rgba.size(); i += 4) {   /* over black, as on the cluster */
++        uint8_t c[3];
++        for (int k = 0; k < 3; k++)
++            c[k] = (uint8_t)((rgba[i + k] * rgba[i + 3] + 127) / 255);
++        good = good && std::fwrite(c, 1, 3, f) == 3;
++    }
++    return std::fclose(f) == 0 && good;
++}
++
++}  // namespace
++
++int main(int argc, char **argv)
++{
++    std::string why;
++    if (!context(&why)) {
++        if (std::getenv("CR_REQUIRE_GL")) {
++            std::printf("FAIL dials GL: %s, and CR_REQUIRE_GL is set\n", why.c_str());
++            return 1;
++        }
++        std::printf("skip dial_gl_check: %s: the dials' shaders are not drawn on this host\n", why.c_str());
++        return 0;
++    }
++    const std::string indexed = crk::map_block_shader(),
++                      wide = crs::sized_map_shader(indexed, crs::kDialMapW, crs::kDialMapH);
++    const float feather = crs::dial_feather(crs::kDialFeather);
++    ok("dials GL: a host's edge on a large map compiles",
++       program(crs::sized_map_shader(crs::edge_block_shader(true), crs::kDialMapW, crs::kDialMapH)) != 0);
++    const struct {
++        uint32_t w, h;
++        crs::Rect r;
++        std::string text;
++        const char *name;
++    } sizes[] = {{crs::kDialMapW, crs::kDialMapH, {144, 76, crs::kDialMapW, crs::kDialMapH}, wide, "1632x540"},
++                 {1088, 480, {416, 100, 1088, 480}, indexed, "1088x480"}};
++    std::vector<uint8_t> picture;
++    for (const auto &s : sizes)
++        for (const bool bright : {false, true}) {
++            const std::vector<uint8_t> a = made_up_map(s.w, s.h, bright);
++            const std::string name = std::string(s.name) + (bright ? " by day" : " at night");
++            auto exact = [&](uint32_t x, uint32_t y, uint8_t *rgb) {
++                crk::atlas_rgb(a.data(), s.w, s.h, (x + 0.5) / s.w, (y + 0.5) / s.h, rgb);
++            };
++            std::vector<uint8_t> got = draw(crs::dial_masked(crk::kAtlasFragmentShader), s.w, s.h, s.w,
++                                            crk::atlas_height(s.h), GL_LUMINANCE, a.data(), -1, s.r, feather);
++            Difference d;
++            if (!got.empty())
++                say(("exact, " + name).c_str(), d = compare(got, s.r, feather, true, exact));
++            ok(("dials GL: the exact picture inside the dials, " + name).c_str(),
++               !got.empty() && d.alpha <= 2 && d.colour <= 2 && d.drawn > 300000);
++            if (s.w == crs::kDialMapW && !bright)
++                picture = got;
++
++            std::vector<uint8_t> blocks(crk::block_bytes(s.w, s.h));
++            crk::pack_blocks(a.data(), s.w, s.h, blocks.data(), 1);
++            auto packed = [&](uint32_t x, uint32_t y, uint8_t *rgb) { crk::block_rgb(blocks.data(), s.w, x, y, rgb); };
++            got = draw(crs::dial_masked(crk::kBlockFragmentShader), s.w, s.h, crk::block_texels_w(s.w),
++                       crk::block_texels_h(s.h), GL_RGBA, blocks.data(), -1, s.r, feather);
++            d = Difference();
++            if (!got.empty())
++                say(("direct blocks, " + name).c_str(), d = compare(got, s.r, feather, true, packed));
++            ok(("dials GL: direct blocks inside the dials, " + name).c_str(), !got.empty() && d.alpha <= 2 && d.colour <= 2);
++
++            /* as in motion: the hidden blocks blanked, the bank indexed */
++            std::vector<uint8_t> hidden, sent = blocks;
++            crs::dial_hidden_blocks(s.r, s.w, s.h, &hidden);
++            for (size_t i = 0; i < hidden.size(); i++)
++                if (hidden[i])
++                    std::memset(&sent[i * 8], 0, 8);
++            bool is_indexed = false;
++            const std::vector<uint8_t> b = bank(s.w, s.h, sent, &is_indexed);
++            got = draw(crs::dial_masked(s.text), s.w, s.h, crk::block_texels_w(s.w), crk::block_texels_h(s.h), GL_RGBA,
++                       b.data(), 1, s.r, feather);
++            d = Difference();
++            if (!got.empty())
++                say(("in motion, " + name).c_str(), d = compare(got, s.r, feather, true, packed));
++            ok(("dials GL: in motion, the hidden blocks not sent: the same picture, " + name).c_str(),
++               is_indexed && !got.empty() && d.alpha <= 2 && d.colour <= 2);
++
++            bool plain_indexed = false;
++            const std::vector<uint8_t> whole = bank(s.w, s.h, blocks, &plain_indexed);
++            got = draw(s.text, s.w, s.h, crk::block_texels_w(s.w), crk::block_texels_h(s.h), GL_RGBA, whole.data(), 1, s.r,
++                       feather);
++            d = Difference();
++            if (!got.empty())
++                say(("no mask, " + name).c_str(), d = compare(got, s.r, feather, false, packed));
++            ok(("dials GL: the indexed bank without the mask, whole, " + name).c_str(),
++               plain_indexed && !got.empty() && d.alpha == 0 && d.colour <= 1 && d.drawn == (long)s.r.w * s.r.h);
++        }
++    if (argc > 1)
++        ok("dials GL: the picture written", !picture.empty() && write_ppm(argv[1], picture));
++    std::printf(failures ? "%d FAILED\n" : "all ok\n", failures);
++    return failures ? 1 : 0;
++}
+diff --git a/native/cluster-render/test/idle_memory_test.cpp b/native/cluster-render/test/idle_memory_test.cpp
+index 77ce74d..c4f6023 100644
+--- a/native/cluster-render/test/idle_memory_test.cpp
++++ b/native/cluster-render/test/idle_memory_test.cpp
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: the stream part. */
+ /* The service's memory stays bounded while idle: a day of the idle loop on
+  * a simulated clock, at the cadence the service asks for (Service::timeout_ms),
+  * with the periodic work of a day (the status file every second, the upload
+@@ -11,21 +12,28 @@
+  * [HOURS]`: alone, no client; clients, three connected over the socket (a
+  * shown layer on the map, a hidden one on the panel, one asking for the
+  * status every 10 s); session, the heap's free memory released once a
+- * session's target is released (Service::release_memory). */
++ * session's target is released (Service::release_memory); stream
++ * (cockpit-leger), a map moving inside the dials: each picture takes the
++ * place of the one before, and what they took is given back once the map
++ * has left the panel. */
+ #include <fcntl.h>
+ #include <poll.h>
+ #include <signal.h>
++#include <sys/socket.h>
+ #include <sys/stat.h>
++#include <sys/un.h>
+ #include <unistd.h>
+ 
+ #include <atomic>
+ #include <cstdio>
+ #include <cstdlib>
++#include <cstring>
+ #include <memory>
+ #include <new>
+ #include <string>
+ #include <vector>
+ 
++#include "../src/dial_map.h"
+ #include "../src/log.h"
+ #include "../src/ramses_console.h"
+ #include "../src/service.h"
+@@ -353,6 +361,135 @@ static void session()
+        while_shown == 0 && after_end == 1 && releases == 1);
+ }
+ 
++/* An app writing the protocol as text, for a host's mask, which the C++
++ * client does not know. */
++struct RawApp {
++    int fd = -1;
++    explicit RawApp(const std::string &path)
++    {
++        struct sockaddr_un a;
++        std::memset(&a, 0, sizeof a);
++        a.sun_family = AF_UNIX;
++        std::snprintf(a.sun_path, sizeof a.sun_path, "%s", path.c_str());
++        fd = socket(AF_UNIX, SOCK_STREAM, 0);
++        if (connect(fd, (struct sockaddr *)&a, sizeof a) != 0)
++            std::printf("connect failed\n");
++    }
++    ~RawApp() { close(fd); }
++    void send(const std::string &json)
++    {
++        const std::string m = cr::encode(cr::kJson, json);
++        if (write(fd, m.data(), m.size()) != (ssize_t)m.size())
++            std::printf("write failed\n");
++    }
++    /* what the service tells it, thrown away */
++    void drain()
++    {
++        char b[4096];
++        while (recv(fd, b, sizeof b, MSG_DONTWAIT) > 0) {
++        }
++    }
++};
++
++/* The process's resident memory, KB; 0 where /proc does not say. */
++static long resident_kb()
++{
++    long pages = 0, size = 0;
++    if (FILE *f = std::fopen("/proc/self/statm", "r")) {
++        if (std::fscanf(f, "%ld %ld", &size, &pages) != 2)
++            pages = 0;
++        std::fclose(f);
++    }
++    return pages * (sysconf(_SC_PAGESIZE) / 1024);
++}
++
++/* cockpit-leger: a drive of `pictures` map pictures at 30 a second, 1632x540
++ * inside the dials with BMW's budget, then the map leaves the panel. A
++ * single byte kept from each picture would show. */
++static void stream(int64_t pictures)
++{
++    const uint32_t w = kDialMapW, h = kDialMapH;
++    long long before = 0, warm = 0, end = 0, after = 0;
++    long resident_warm = 0, resident_end = 0, resident_after = 0;
++    int releases = 0, while_shown = -1;
++    uint64_t flushes = 0;
++    bool shown = false, masked = false;
++    quietly([&] {
++        std::vector<std::vector<uint8_t>> f(6, std::vector<uint8_t>((size_t)w * h * 3 / 2, 128));
++        for (size_t k = 0; k < f.size(); k++)
++            for (uint32_t y = 0; y < h; y++)
++                for (uint32_t x = 0; x < w; x++)
++                    f[k][(size_t)y * w + x] = (uint8_t)((((x + 24 * k) / 96 + y / 80) % 3) * 70 + (x + y + 5 * k) % 23);
++        Rig r;
++        r.svc->release_memory = [&releases] { releases++; };
++        r.idle(kHourMs);
++        before = g_live;
++        {
++            std::unique_ptr<cr::Client> map(new cr::Client("producer", r.path));
++            std::unique_ptr<RawApp> app(new RawApp(r.path));
++            r.clients = {map.get()};
++            app->send("{\"op\":\"hello\",\"app\":\"dials\",\"proto\":1}");
++            app->send("{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"content\",\"x\":334,"
++                      "\"y\":318,\"w\":296,\"h\":108,\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}");
++            app->send("{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":76,\"w\":1632,\"h\":540,"
++                      "\"mask_mode\":1}");
++            r.idle(2000);
++            cr::LayerOptions lo;
++            lo.target = "panel";
++            lo.hosted = "map";
++            lo.x = 144;
++            lo.y = 76;
++            lo.w = w;
++            lo.h = h;
++            cr::VideoOptions vo;
++            vo.w = w;
++            vo.h = h;
++            vo.map_updates = true;
++            std::string state;
++            map->on_layer = [&state](uint32_t, const std::string &s, const std::string &) { state = s; };
++            const uint32_t video = map->video(lo, vo);
++            auto drive = [&](int64_t n) {
++                for (int64_t k = 0; k < n; k++) {
++                    const std::vector<uint8_t> &p = f[(size_t)(k % (int64_t)f.size())];
++                    map->frame(video, p.data(), p.size(), (uint32_t)k);
++                    r.idle(33);
++                    app->drain();
++                }
++            };
++            drive(pictures / 8);
++            warm = g_live;
++            resident_warm = resident_kb();
++            drive(pictures - pictures / 8);
++            end = g_live;
++            resident_end = resident_kb();
++            while_shown = releases;
++            shown = state == "shown";
++            FakeGraph *g = r.gpu.graph("panel");
++            flushes = g ? g->flushes : 0;
++            if (g)
++                for (int q : g->visible())
++                    masked = masked || g->shown.quads.at(q).uniforms.count("u_dial");
++            r.clients.clear();
++        }
++        /* the car still on: the app gone, or the map back on the phone */
++        r.idle(2 * Service::kTrimMs);
++        after = g_live;
++        resident_after = resident_kb();
++    });
++    std::printf("     %lld pictures (%lld min of driving), %llu shown: live bytes %+lld from the first %lld on; "
++                "%+lld left once the map is gone\n",
++                (long long)pictures, (long long)(pictures * 33 / 60000), (unsigned long long)flushes, end - warm,
++                (long long)(pictures / 8), after - before);
++    if (resident_warm)
++        std::printf("     the process's memory: %ld KB after the first ones, %ld KB at the end, %ld KB once the map is gone\n",
++                    resident_warm, resident_end, resident_after);
++    ok("the map shown inside the dials all along", shown && masked && flushes > (uint64_t)pictures / 8);
++    ok("a moving map: each picture takes the place of the last, nothing piles up", end - warm <= kSlack);
++    ok("the map gone: what it took given back at once, the free memory released, the unit still on",
++       after - before <= kSlack && while_shown == 0 && releases == 1);
++    ok("the process itself no bigger at the end of the drive (Linux)", resident_end - resident_warm <= 2048);
++}
++
+ int main(int argc, char **argv)
+ {
+     signal(SIGPIPE, SIG_IGN);
+@@ -365,6 +502,8 @@ int main(int argc, char **argv)
+         clients(hours);
+     if (part == "all" || part == "session")
+         session();
++    if (part == "all" || part == "stream")
++        stream(argc > 2 ? hours * 3600 * 30 : 8000);
+     struct stat left;
+     ok("each rig's folder removed, its counters.txt and stages.txt with it",
+        stat(("/tmp/crs-idle-test-" + std::to_string(getpid())).c_str(), &left) != 0);
+diff --git a/native/cluster-render/test/service_test.cpp b/native/cluster-render/test/service_test.cpp
+index 276b713..b1cd070 100644
+--- a/native/cluster-render/test/service_test.cpp
++++ b/native/cluster-render/test/service_test.cpp
+@@ -1,5 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 Robert Nisipeanu */
++ * Copyright (C) 2026 Robert Nisipeanu
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: a map hosted inside
++ * the dials. */
+ /* Host test of the whole service over its socket (service.h, server.h,
+  * PROTOCOL.md) with the C++ client (cluster_render/client.h), on fake
+  * display backends: the hello; a video layer stalled until its first frame,
+@@ -4929,6 +4931,102 @@ static void hidden_host_across_targets()
+        producer.hosts.count("map") && producer.hosts["map"].into == "hud" && producer.hosts["map"].shown);
+ }
+ 
++/* A host's mask (PROTOCOL.md "The host's mask"; cockpit-leger): taken with
++ * the layout and the turn card's place, drawn on the producer's large map;
++ * refused with an edge, out of range, and where the display does not take
++ * its shaders (the map then stays on its own target). */
++static void hosting_inside_the_dials()
++{
++    const char *const kHello = "{\"op\":\"hello\",\"app\":\"dials\",\"proto\":1}";
++    const char *const kSpeed =
++        "{\"op\":\"layer\",\"ref\":1,\"target\":\"panel\",\"kind\":\"effect\",\"class\":\"content\",\"x\":334,\"y\":318,"
++        "\"w\":296,\"h\":108,\"fs\":\"#version 100\\nvoid main(){gl_FragColor=vec4(0.0);}\"}";
++    const std::string host = "{\"op\":\"host\",\"into\":\"panel\",\"target\":\"map\",\"x\":144,\"y\":76,\"w\":1632,\"h\":540,"
++                             "\"layout\":\"cockpit_leger/cadrans\"";
++    const std::string masked = host + ",\"mask_mode\":1,\"card_x\":727,\"card_top\":134,\"card_w\":440,\"card_bottom\":552}";
++    {
++        Rig r;
++        cr::Client b("producer", r.path);
++        Events eb;
++        eb.wire(b);
++        r.clients = {&b};
++        Raw app(r.path);
++        r.pump(50);
++        app.send(kHello);
++        app.send(kSpeed);
++        r.pump(1500);
++        app.send(masked);
++        r.pump(100);
++        ok("dials: the hello says the service takes a mask; the producer told where, which layout and the card's place",
++           app.events().find("\"host_mask\":1") != std::string::npos && b.hosts.count("map") &&
++               b.hosts["map"].into == "panel" && b.hosts["map"].x == 144 && b.hosts["map"].w == 1632 &&
++               b.hosts["map"].layout == "cockpit_leger/cadrans" && b.hosts["map"].card_x == 727 &&
++               b.hosts["map"].card_w == 440 && b.hosts["map"].card_bottom == 552);
++        cr::LayerOptions hl;
++        hl.target = "panel";
++        hl.hosted = "map";
++        hl.x = 144; hl.y = 76; hl.w = 1632; hl.h = 540;
++        cr::VideoOptions vo;
++        vo.w = 1632;
++        vo.h = 540;
++        vo.map_updates = true;
++        vo.stall_ms = 600000;
++        const uint32_t video = b.video(hl, vo);
++        const std::vector<uint8_t> f(1632 * 810, 90);
++        b.frame(video, f.data(), f.size(), 1);
++        r.pump(2000);
++        FakeGraph *g = r.gpu.graph("panel");
++        auto inside = [&] {
++            int n = 0;
++            for (int q : g->visible())
++                n += g->shown.quads.at(q).uniforms.count("u_dial") ? 1 : 0;
++            return n;
++        };
++        ok("dials: the producer's large map shown inside them, the status says so",
++           eb.layer[video] == "shown" && g && inside() == 1 &&
++               has(r.svc->server().status_text(r.now), "inside the dials (feather 52)"));
++        app.send(host + ",\"mask_mode\":1,\"mask_feather\":90}");
++        r.pump(100);
++        ok("dials: sent again with another width: hosted all along",
++           inside() == 1 && b.hosts.count("map") && has(r.svc->server().status_text(r.now), "(feather 90)"));
++        app.send(host + "}");
++        r.pump(100);
++        ok("dials: sent again without the mask: the whole picture", inside() == 0 && b.hosts.count("map"));
++        const struct { const char *fields, *why; } bad[] = {
++            {",\"mask_mode\":2}", "mask_mode must be a number from 0 to 1"},
++            {",\"mask_mode\":1,\"mask_feather\":161}", "mask_feather must be a number from 0 to 160"},
++            {",\"mask_mode\":1,\"edge_top\":40}", "mask_mode or an edge, not both"}};
++        for (const auto &x : bad) {
++            app.send(masked);
++            r.pump(100);
++            const bool on = b.hosts.count("map") != 0;
++            app.in.clear();
++            app.send(host + x.fields);
++            r.pump(100);
++            ok((std::string("dials: refused, the host ended: ") + x.why).c_str(),
++               on && app.events().find(x.why) != std::string::npos && !b.hosts.count("map"));
++        }
++    }
++    {
++        Rig r;
++        r.gpu.reject = "u_dial";
++        cr::Client b("producer", r.path);
++        r.clients = {&b};
++        Raw app(r.path);
++        r.pump(50);
++        app.send(kHello);
++        app.send(kSpeed);
++        r.pump(1500);
++        app.send(masked);
++        r.pump(100);
++        ok("dials: a display that does not take the mask's shaders: refused, the map left where it was",
++           app.events().find("mask_mode is not available on this display") != std::string::npos && !b.hosts.count("map"));
++        app.send(host + "}");
++        r.pump(100);
++        ok("dials: a host without it is taken there as ever", b.hosts.count("map"));
++    }
++}
++
+ /* fresh_ms gives way to the target: a held video with tiles left unwritten
+  * under an opaque image (a frame that changed there while covered), the
+  * image hidden while the target was off screen: on resume the video's
+@@ -5815,6 +5913,7 @@ int main()
+     fresh_frames();
+     fresh_frames_give_way();
+     hidden_host_across_targets();
++    hosting_inside_the_dials();
+     framing();
+     scene_files();
+     scene_sequence_ticks();
+diff --git a/native/cluster-render/test/settings_test.cpp b/native/cluster-render/test/settings_test.cpp
+index 63f1ff3..9bb319a 100644
+--- a/native/cluster-render/test/settings_test.cpp
++++ b/native/cluster-render/test/settings_test.cpp
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later
+- * Copyright (C) 2026 IterioDev */
++ * Copyright (C) 2026 IterioDev
++ * Modified 2026-12-23 by yahyaMIf for cockpit-leger: the panel's yield slots. */
+ /* Host test for the settings (settings.h, config.h): the shipped
+  * cluster-render.conf loads with every key known; instances on by default
+  * on iDrive 7 and off on iDrive 8, as shipped too; the HUD's slot auto as
+@@ -252,7 +253,8 @@ int main()
+         /* The iDrive 7 map target's yield slots: the assisted driving view's
+          * 0x111 as shipped and by default, none when the local conf empties
+          * them. */
+-        const auto map = [&err](bool shipped_conf, const std::vector<std::string> &pairs, TargetSpec *out) {
++        const auto named = [&err](const char *name, bool shipped_conf, const std::vector<std::string> &pairs,
++                                  TargetSpec *out) {
+             cld::Config c;
+             define_keys(&c);
+             if (shipped_conf && !c.load("cluster-render.conf", &err))
+@@ -264,12 +266,15 @@ int main()
+             if (!load_targets(c, 7, &t, &err))
+                 return false;
+             for (const TargetSpec &s : t)
+-                if (s.name == "map") {
++                if (s.name == name) {
+                     *out = s;
+                     return true;
+                 }
+             return false;
+         };
++        const auto map = [&named](bool shipped_conf, const std::vector<std::string> &pairs, TargetSpec *out) {
++            return named("map", shipped_conf, pairs, out);
++        };
+         const std::vector<uint64_t> adv = {0x111};
+         TargetSpec m;
+         ok("map_yield_slots as shipped: 0x111, 1500 ms",
+@@ -279,6 +284,14 @@ int main()
+         m = TargetSpec();
+         ok("map_yield_slots = (empty) in the local conf: no yield slots",
+            map(true, {"map_yield_slots ="}, &m) && m.yield_slots.empty());
++        /* cockpit-leger: the panel, a map filling the dials on it, gives way
++         * to the assisted driving view and to the phone and media list. */
++        TargetSpec p;
++        ok("panel_yield_slots as shipped: 0x111 and 0x202, 1500 ms",
++           named("panel", true, {}, &p) && p.slot == 0x203 && p.yield_slots == (std::vector<uint64_t>{0x111, 0x202}) &&
++               p.yield_ms == 1500);
++        p = TargetSpec();
++        ok("panel_yield_slots by default: none", named("panel", false, {}, &p) && p.yield_slots.empty());
+     }
+ 
+     {
